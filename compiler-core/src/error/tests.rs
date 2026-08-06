@@ -54,6 +54,24 @@ fn hex_error_conversion() {
     );
 }
 
+#[test]
+fn test_output_files_already_exist() {
+    let file_names = vec![
+        ("singular", vec![Utf8PathBuf::from("wibble")]),
+        (
+            "multiple",
+            vec![Utf8PathBuf::from("wibble"), Utf8PathBuf::from("wobble")],
+        ),
+    ];
+    for (group, file_names) in file_names {
+        let err = Error::OutputFilesAlreadyExist { file_names };
+        assert_snapshot!(
+            format!("output_files_already_exist_{group}"),
+            err.pretty_string(),
+        );
+    }
+}
+
 // There are 2 separate tests for Windows and for Unix, because on Windows note
 // about inability to create symlinks without Developer Mode is shown, so
 // snapshots differ.
@@ -214,4 +232,11 @@ fn io_read_metadata_of_file_error() {
     }
     .pretty_string();
     assert_snapshot!(error);
+}
+
+#[test]
+fn wrap_with_multibyte_char_at_width_boundary() {
+    let input = format!("{}é", "a".repeat(74));
+    let wrapped = wrap(&input);
+    assert_eq!(wrapped.replace('\n', ""), input);
 }

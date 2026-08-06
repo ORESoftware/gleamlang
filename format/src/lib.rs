@@ -410,7 +410,7 @@ impl<'a, 'doc> Formatter<'a> {
         arena: &'doc DocumentArena<'a, 'doc>,
         unqualified_import: &'a UnqualifiedImport,
     ) -> Document<'a, 'doc> {
-        unqualified_import.name.as_ref().to_doc(arena).append(
+        unqualified_import.name.as_str().to_doc(arena).append(
             arena,
             match &unqualified_import.as_name {
                 None => EMPTY_DOCUMENT,
@@ -1460,7 +1460,8 @@ impl<'a, 'doc> Formatter<'a> {
     }
 
     fn int(&self, arena: &'doc DocumentArena<'a, 'doc>, value: &'a str) -> Document<'a, 'doc> {
-        if value.starts_with("0x") || value.starts_with("0b") || value.starts_with("0o") {
+        let digits = value.trim_start_matches('-');
+        if digits.starts_with("0x") || digits.starts_with("0b") || digits.starts_with("0o") {
             return value.to_doc(arena);
         }
 
@@ -2320,13 +2321,13 @@ impl<'a, 'doc> Formatter<'a> {
             CallArgFormatting::Unlabelled(value) => format_value(self, value),
             CallArgFormatting::ShorthandLabelled(label) => {
                 let comments = self.pop_comments(argument.location.start);
-                let label = label.as_ref().to_doc(arena).append(arena, COLON_DOCUMENT);
+                let label = label.as_str().to_doc(arena).append(arena, COLON_DOCUMENT);
                 commented(arena, label, comments)
             }
             CallArgFormatting::Labelled(label, value) => {
                 let comments = self.pop_comments(argument.location.start);
                 let label = label
-                    .as_ref()
+                    .as_str()
                     .to_doc(arena)
                     .append(arena, COLON_SPACE_DOCUMENT);
                 let value = format_value(self, value);

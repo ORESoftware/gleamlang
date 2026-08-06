@@ -1108,3 +1108,70 @@ pub fn go() {
 }"#
     )
 }
+
+// https://github.com/gleam-lang/gleam/issues/6029
+#[test]
+fn bit_array_slice_float_with_number_constructor() {
+    assert_js!(
+        "
+pub type Number {
+  Number(Int)
+}
+
+pub fn go(bit_array) {
+  case bit_array {
+    <<f:float>> -> f
+    _ -> 0.0
+  }
+}
+"
+    );
+}
+
+#[test]
+fn single_choice_switch_does_not_bind_subject() {
+    assert_js!(
+        "
+pub type Wibble {
+  Wibble(Int, Int)
+  Wobble
+}
+
+pub fn go(x) {
+  case x {
+    Wibble(1, 2) -> 1
+    _ -> 2
+  }
+}
+"
+    );
+}
+
+#[test]
+fn single_choice_switch_binds_subject_referenced_more_than_once() {
+    assert_js!(
+        "
+pub fn go(sequences) {
+  case sequences {
+    [] -> 0
+    [_] -> 1
+    [a, b, ..rest] -> a + b + go(rest)
+  }
+}
+"
+    );
+}
+
+#[test]
+fn single_choice_switch_binds_subject_referenced_by_guard() {
+    assert_js!(
+        "
+pub fn go(x) {
+  case x {
+    [a, b, ..rest] if b > 0 -> [a, b, ..rest]
+    _ -> []
+  }
+}
+"
+    );
+}

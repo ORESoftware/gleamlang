@@ -7,6 +7,7 @@ mod tests;
 
 use crate::build::Target;
 use crate::erlang::pattern::{AliasedLiteral, PatternGenerator};
+use crate::exhaustiveness::CompiledCase;
 use crate::strings::to_snake_case;
 use crate::type_::{self, is_prelude_module};
 use crate::{
@@ -20,7 +21,7 @@ use crate::{
 use camino::Utf8Path;
 use ecow::{EcoString, eco_format};
 use erlang_generation::{
-    BitArraySegmentSpecifier, ErlangBuilder, ErlangModuleName, ErlangSourceBuilder,
+    BitArraySegmentSpecifier, DocContent, ErlangBuilder, ErlangModuleName, ErlangSourceBuilder,
 };
 use itertools::Itertools;
 use num_bigint::BigInt;
@@ -260,19 +261,16 @@ impl<'a> Generator<'a> {
         if self.module.type_info.is_internal {
             // The module is internal so we need to add a `-moduledoc(false).`
             // attribute to make sure its documentation is hidden.
-            let doc = builder.start_moduledoc_attribute();
-            builder.atom("false");
-            builder.end_doc_attribute(doc);
+            builder.moduledoc_attribute(DocContent::False);
         } else if self.module.documentation.is_empty() {
             // The module is not internal, but it has no docs.
             // We don't have to do anything.
         } else {
             // The module has some documentation that we're going to include
             // with a `-moduledoc` attribute.
-            let doc = builder.start_moduledoc_attribute();
-            let documentation = &self.module.documentation.iter().join("\n");
-            builder.string(documentation);
-            builder.end_doc_attribute(doc);
+            builder.moduledoc_attribute(DocContent::String(
+                &self.module.documentation.iter().join("\n"),
+            ));
         }
     }
 
@@ -293,7 +291,7 @@ impl<'a> Generator<'a> {
         let name = erl_safe_type_name(to_snake_case(name));
 
         // We start the type spec.
-        builder.type_spec(
+        let type_spec = builder.start_type_spec(
             *opaque,
             &name,
             typed_parameters
@@ -318,7 +316,7 @@ impl<'a> Generator<'a> {
                 for type_variable in phantom_type_variables {
                     builder.type_variable(&type_variable);
                 }
-                builder.end_named_type(type_);
+                builder.end_remote_named_type(type_);
             }
             // This is an external type with no external annotation and no
             // phantom type variables. It is just `any()`.
@@ -352,6 +350,8 @@ impl<'a> Generator<'a> {
                 builder.end_union_type(union);
             }
         }
+
+        builder.end_type_spec(type_spec);
     }
 
     /// Given a constructor this generates its type. For example:
@@ -692,15 +692,11 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             self.module_generator.module.type_info.is_internal || function.publicity.is_internal();
 
         if is_internal {
-            let attribute = builder.start_doc_attribute();
-            builder.atom("false");
-            builder.end_doc_attribute(attribute);
+            builder.doc_attribute(DocContent::False);
         } else if let Some((_, documentation)) = &function.documentation
             && !documentation.is_empty()
         {
-            let attribute = builder.start_doc_attribute();
-            builder.string(documentation);
-            builder.end_doc_attribute(attribute);
+            builder.doc_attribute(DocContent::String(documentation));
         }
     }
 
@@ -1027,8 +1023,11 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             // Control flow.
             //
             TypedExpr::Case {
-                subjects, clauses, ..
-            } => self.case(builder, subjects, clauses),
+                subjects,
+                clauses,
+                compiled_case,
+                ..
+            } => self.case(builder, subjects, clauses, compiled_case),
 
             //
             // Something went wrong!
@@ -1050,6 +1049,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
 
         let call = builder.start_call();
         builder.atom("echo");
+        let call = builder.end_called_expression(call);
 
         // Echo has 4 arguments: the expression to print...
         match printed_value {
@@ -1196,6 +1196,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
         // exception in case the pattern doesn't match.
         let case = builder.start_case();
         self.maybe_block_expr(builder, value);
+        let case = builder.end_case_subject(case);
 
         // This is the first branch for when the asserted pattern matches: it's
         // going to run all the remaining statements in its body.
@@ -1436,6 +1437,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 builder.binary_operator(erlang_operator);
                 self.runtime_value(builder, &left);
                 self.runtime_value(builder, &right);
+                let case = builder.end_case_subject(case);
 
                 // If the operator evaluates to true the assertion succeeded.
                 // We can just return nil.
@@ -1486,6 +1488,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
 
                 let case = builder.start_case();
                 self.call_in_assert(builder, fun, &call_arguments);
+                let case = builder.end_case_subject(case);
 
                 // If the operator evaluates to true the assertion succeeded.
                 // We can just return nil.
@@ -1537,6 +1540,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             | TypedExpr::Invalid { .. } => {
                 let case = builder.start_case();
                 self.maybe_block_expr(builder, value);
+                let case = builder.end_case_subject(case);
 
                 // If the expression evaluates to true the assertion succeeded.
                 // We can just return nil.
@@ -1601,6 +1605,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
     ) {
         let case = builder.start_case();
         self.maybe_block_expr(builder, left);
+        let case = builder.end_case_subject(case);
 
         // In case the first expression is true, we get to evaluate the second
         // one as well, then we will be able to tell if the assertion failed or
@@ -1613,6 +1618,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             // Now we have to match on the right hand side!
             let case = builder.start_case();
             self.maybe_block_expr(builder, right);
+            let case = builder.end_case_subject(case);
 
             // If it's true the assertion succeded! We can return `nil`.
             let clause = builder.start_case_clause();
@@ -1681,6 +1687,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
         builder.binary_operator("orelse");
         self.maybe_block_expr(builder, left);
         self.maybe_block_expr(builder, right);
+        let case = builder.end_case_subject(case);
 
         // If the result is true, then the assertion succeeded, we can return
         // nil.
@@ -2001,7 +2008,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 } else {
                     let call = builder.start_call();
                     builder.atom(escape_erlang_existing_name(name));
-                    call
+                    builder.end_called_expression(call)
                 };
                 for argument in arguments {
                     self.maybe_block_expr(builder, &argument.value);
@@ -2014,6 +2021,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             FunctionCall::DirectCall => {
                 let call = builder.start_call();
                 self.maybe_block_expr(builder, fun);
+                let call = builder.end_called_expression(call);
                 for argument in arguments {
                     self.maybe_block_expr(builder, &argument.value);
                 }
@@ -2056,7 +2064,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 } else {
                     let call = builder.start_call();
                     builder.atom(escape_erlang_existing_name(name));
-                    call
+                    builder.end_called_expression(call)
                 };
                 for argument in arguments {
                     self.runtime_value(builder, argument);
@@ -2070,6 +2078,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             FunctionCall::DirectCall => {
                 let call = builder.start_call();
                 self.maybe_block_expr(builder, fun);
+                let call = builder.end_called_expression(call);
                 for argument in arguments {
                     self.runtime_value(builder, argument);
                 }
@@ -2108,6 +2117,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
         builder: &mut impl ErlangBuilder<Output>,
         subjects: &'a [TypedExpr],
         clauses: &'a [TypedClause],
+        compiled_case: &'a CompiledCase,
     ) {
         let case = builder.start_case();
 
@@ -2124,11 +2134,15 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 builder.end_tuple(tuple);
             }
         }
+        let case = builder.end_case_subject(case);
 
-        for clause in clauses {
+        for (clause_index, clause) in clauses.iter().enumerate() {
             let taken_names_before_clause = self.taken_names.clone();
 
-            self.clause_branch(builder, &clause.pattern, clause);
+            // If the main pattern is not unreachable, emit an Erlang case arm for it.
+            if !compiled_case.unreachable.contains(&(clause_index, 0)) {
+                self.clause_branch(builder, &clause.pattern, clause);
+            }
 
             // Erlang doesn't support alternative patterns so we're gonna have
             // to turn those into separate branches!
@@ -2156,7 +2170,23 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             // end
             // ```
             //
-            for pattern in &clause.alternative_patterns {
+            for (alt_offset, pattern) in clause.alternative_patterns.iter().enumerate() {
+                // This specific for loop iterates over alternative patterns.
+                // Since we have already looked over the main pattern, we
+                // must add 1 to the `alt_offset` as we shift by one to line up
+                // with the real indexes for the unreachable. (Alternatives start at `1+`.)
+                let pattern_index = alt_offset + 1;
+
+                // If this alternative is unreachable based on
+                // the `compiled_case`, then the Erlang generated code
+                // will not contain this alternative's Erlang arm.
+                if compiled_case
+                    .unreachable
+                    .contains(&(clause_index, pattern_index))
+                {
+                    continue;
+                }
+
                 self.taken_names = taken_names_before_clause.clone();
                 self.clause_branch(builder, pattern, clause);
             }
@@ -2195,7 +2225,9 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
 
         let clause_guards = builder.end_clause_pattern(clause_pattern);
         if let Some(guard) = clause.guard.as_ref() {
+            let guard_ender = builder.start_clause_guard();
             self.clause_guard(builder, guard, &variables_to_add_later);
+            builder.end_clause_guard(guard_ender);
         }
 
         // Finally we can generate the clause body. If the clause is
@@ -2348,7 +2380,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                 builder.int(BigInt::ZERO);
             }
             Some(size) => self.inlined_constant(builder, size),
-            None => builder.atom("default"),
+            None => builder.bit_array_segment_default_size(),
         }
         self.bit_array_segment_specifiers(builder, segment);
     }
@@ -2442,7 +2474,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
 
             builder.bit_array_segment();
             self.inlined_constant(builder, segment);
-            builder.atom("default");
+            builder.bit_array_segment_default_size();
             builder.bit_array_segment_specifiers([BitArraySegmentSpecifier::Utf8]);
         }
         builder.end_bit_array(bit_array);
@@ -2473,7 +2505,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
         // `default` atom.
         builder.bit_array_segment();
         self.maybe_block_expr(builder, value);
-        builder.atom("default");
+        builder.bit_array_segment_default_size();
         builder.bit_array_segment_specifiers(if produces_literal_string(value) {
             [BitArraySegmentSpecifier::Utf8]
         } else {
@@ -2553,6 +2585,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
 
                 let case = builder.start_case();
                 self.maybe_block_expr(builder, right);
+                let case = builder.end_case_subject(case);
 
                 // +0.0 -> +0.0
                 let clause = builder.start_case_clause();
@@ -2642,6 +2675,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
 
                 let case = builder.start_case();
                 self.maybe_block_expr(builder, right);
+                let case = builder.end_case_subject(case);
 
                 // 0 -> 0
                 let clause = builder.start_case_clause();
@@ -2731,7 +2765,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
         //   ```
         //
         if segment.type_.is_string()
-            && !segment.value.is_literal_string()
+            && !produces_literal_string(&segment.value)
             && let Some(encoding) = expression_segment_string_encoding(segment)
         {
             let (size, endiannes) = match encoding {
@@ -2742,7 +2776,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
                     // to add the binary option and we can call it a day.
                     builder.bit_array_segment();
                     self.maybe_block_expr(builder, &segment.value);
-                    builder.atom("default");
+                    builder.bit_array_segment_default_size();
                     builder.bit_array_segment_specifiers([BitArraySegmentSpecifier::Binary]);
                     return;
                 }
@@ -2771,7 +2805,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
             }
             builder.end_call(call);
 
-            builder.atom("default");
+            builder.bit_array_segment_default_size();
             builder.bit_array_segment_specifiers([BitArraySegmentSpecifier::Binary]);
         } else {
             // If the bit array segment doesn't need any special handling we use the
@@ -2794,7 +2828,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
         segment: &'a TypedExprBitArraySegment,
     ) {
         let Some(size) = segment.size() else {
-            builder.atom("default");
+            builder.bit_array_segment_default_size();
             return;
         };
 
@@ -2943,7 +2977,7 @@ impl<'a, 'generator> FunctionGenerator<'a, 'generator> {
         // `default` atom.
         builder.bit_array_segment();
         self.clause_guard(builder, guard, assignments);
-        builder.atom("default");
+        builder.bit_array_segment_default_size();
         builder.bit_array_segment_specifiers(if guard_produces_literal_string(guard) {
             [BitArraySegmentSpecifier::Utf8]
         } else {
@@ -3328,33 +3362,25 @@ fn type_export(custom_type: &TypedCustomType) -> (EcoString, usize) {
 
 /// This returns true if the given expression is going to be compiled to a
 /// single literal Erlang string.
-/// This is not true just for literal Gleam strings like `"abc"`, but also
+/// This is not only true for literal Gleam strings like `"abc"`, but also for
 /// variables referencing string constants (as those are inlined)
 fn produces_literal_string(value: &TypedExpr) -> bool {
     match value {
-        TypedExpr::String { .. }
+        TypedExpr::String { .. } => true,
         // Constants are inlined on the Erlang target, so we need to check if
-        // those are literal strings too!
-        | TypedExpr::ModuleSelect {
-            constructor:
-                ModuleValueConstructor::Constant {
-                    literal: Constant::String { .. },
-                    ..
-                },
+        // those produce literal strings too!
+        TypedExpr::ModuleSelect {
+            constructor: ModuleValueConstructor::Constant { literal, .. },
             ..
         }
         | TypedExpr::Var {
             constructor:
                 ValueConstructor {
-                    variant:
-                        ValueConstructorVariant::ModuleConstant {
-                            literal: Constant::String { .. },
-                            ..
-                        },
+                    variant: ValueConstructorVariant::ModuleConstant { literal, .. },
                     ..
                 },
             ..
-        } => true,
+        } => constant_produces_literal_string(literal),
 
         TypedExpr::Int { .. }
         | TypedExpr::Var { .. }
@@ -3382,23 +3408,51 @@ fn produces_literal_string(value: &TypedExpr) -> bool {
     }
 }
 
-/// This returns true if the given expression is going to be compiled to a
+/// This returns true if the given constant is going to be compiled to a
 /// single literal Erlang string.
-/// This is not true just for literal Gleam strings like `"abc"`, but also
+/// This is not only true for literal Gleam strings like `"abc"`, but also for
+/// variables referencing string constants (as those are inlined)
+fn constant_produces_literal_string(constant: &Constant<Arc<Type>>) -> bool {
+    match constant {
+        Constant::String { .. } => true,
+        Constant::Var {
+            constructor: Some(constructor),
+            ..
+        } if let ValueConstructor {
+            variant: ValueConstructorVariant::ModuleConstant { ref literal, .. },
+            ..
+        } = **constructor =>
+        {
+            constant_produces_literal_string(literal)
+        }
+        Constant::Int { .. }
+        | Constant::Float { .. }
+        | Constant::Tuple { .. }
+        | Constant::List { .. }
+        | Constant::Record { .. }
+        | Constant::RecordUpdate { .. }
+        | Constant::BitArray { .. }
+        | Constant::StringConcatenation { .. }
+        | Constant::Invalid { .. }
+        | Constant::Todo { .. }
+        | Constant::Var { .. } => false,
+    }
+}
+
+/// This returns true if the given guard is going to be compiled to a
+/// single literal Erlang string.
+/// This is not only true for literal Gleam strings like `"abc"`, but also for
 /// variables referencing string constants (as those are inlined)
 fn guard_produces_literal_string(guard: &ClauseGuard<Arc<Type>>) -> bool {
     match guard {
         ClauseGuard::Block { value, .. } => guard_produces_literal_string(value),
 
         ClauseGuard::ModuleSelect {
-            literal: Constant::String { .. },
-            ..
+            literal: constant, ..
         }
-        | ClauseGuard::Constant(Constant::String { .. }) => true,
+        | ClauseGuard::Constant(constant) => constant_produces_literal_string(constant),
 
         ClauseGuard::BinaryOperator { .. }
-        | ClauseGuard::Constant(..)
-        | ClauseGuard::ModuleSelect { .. }
         | ClauseGuard::Not { .. }
         | ClauseGuard::Var { .. }
         | ClauseGuard::TupleIndex { .. }
@@ -4004,17 +4058,19 @@ impl<'a> TypeGenerator<'a> {
         arguments: &[Arc<Type>],
     ) {
         let name = erl_safe_type_name(to_snake_case(name));
-        let type_ = if self.current_module == module {
-            builder.start_named_type(&name)
+        if self.current_module == module {
+            let type_ = builder.start_named_type(&name);
+            for argument in arguments {
+                self.type_(builder, argument);
+            }
+            builder.end_named_type(type_);
         } else {
-            builder.start_remote_named_type(ErlangModuleName::new(&module), &name)
+            let type_ = builder.start_remote_named_type(ErlangModuleName::new(&module), &name);
+            for argument in arguments {
+                self.type_(builder, argument);
+            }
+            builder.end_remote_named_type(type_);
         };
-
-        for argument in arguments {
-            self.type_(builder, argument);
-        }
-
-        builder.end_named_type(type_);
     }
 }
 

@@ -1285,29 +1285,29 @@ target, so it cannot be run.",
                 location: None,
             }],
 
-            Error::OutputFilesAlreadyExist { file_names } => vec![Diagnostic {
-                title: format!(
-                    "{} already exist{} in target directory",
-                    if file_names.len() == 1 {
-                        "File"
-                    } else {
-                        "Files"
-                    },
-                    if file_names.len() == 1 { "" } else { "s" }
-                ),
-                text: format!(
-                    "{}
-If you want to overwrite these files, delete them and run the command again.
-",
-                    file_names
-                        .iter()
-                        .map(|name| format!("  - {}", name.as_str()))
-                        .join("\n")
-                ),
-                level: Level::Error,
-                hint: None,
-                location: None,
-            }],
+            Error::OutputFilesAlreadyExist { file_names } => {
+                let (plural, conjugation, text_files, text_pronoun) = if file_names.len() == 1 {
+                    ("", "s", "this file", "it")
+                } else {
+                    ("s", "", "these files", "them")
+                };
+                let file_list = file_names
+                    .iter()
+                    .map(|name| format!("  - {}", name.as_str()))
+                    .join("\n");
+                vec![Diagnostic {
+                    title: format!("File{plural} already exist{conjugation} in target directory"),
+                    text: format!(
+                        "{file_list}
+
+If you want to overwrite {text_files}, delete {text_pronoun} and run the command again.
+"
+                    ),
+                    level: Level::Error,
+                    hint: None,
+                    location: None,
+                }]
+            }
 
             Error::RemovedPackagesNotExist { packages } => vec![Diagnostic {
                 title: "Package not found".into(),
@@ -5307,12 +5307,14 @@ fn break_line(line: &str, width: usize) -> Vec<Cow<'_, str>> {
 // breaks word into n lines based on width. Returns list of new lines and remainder
 fn break_word(word: &str, width: usize) -> (Vec<Cow<'_, str>>, &str) {
     let mut new_lines: Vec<Cow<'_, str>> = Vec::new();
-    let (first, mut remainder) = word.split_at(width);
+    // Split on a char boundary so a multi-byte UTF-8 char straddling `width`
+    // doesn't cause a panic.
+    let (first, mut remainder) = word.split_at(word.floor_char_boundary(width));
     new_lines.push(Cow::from(first));
 
     // split remainder until it's small enough
     while remainder.len() > width {
-        let (first, second) = remainder.split_at(width);
+        let (first, second) = remainder.split_at(remainder.floor_char_boundary(width));
         new_lines.push(Cow::from(first));
         remainder = second;
     }
