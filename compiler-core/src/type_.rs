@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2018 The Gleam contributors
+
 pub(crate) mod environment;
 pub mod error;
 pub(crate) mod expression;
@@ -32,7 +35,7 @@ use crate::{
     build::{Origin, Target},
     inline::InlinableFunction,
     line_numbers::LineNumbers,
-    reference::ReferenceMap,
+    reference::{LabelDefinition, LabelReference, ModuleNameReference, RecordLabel, ReferenceMap},
     type_::expression::Implementations,
 };
 use error::*;
@@ -351,6 +354,19 @@ impl Type {
                 ..
             } => Some((module.clone(), name.clone(), arguments.clone())),
             Self::Var { type_ } => type_.borrow().named_type_information(),
+            Self::Fn { .. } | Self::Tuple { .. } => None,
+        }
+    }
+
+    pub fn named_type_name_and_package(&self) -> Option<(EcoString, EcoString, EcoString)> {
+        match self {
+            Self::Named {
+                package,
+                module,
+                name,
+                ..
+            } => Some((package.clone(), module.clone(), name.clone())),
+            Self::Var { type_ } => type_.borrow().named_type_name_and_package(),
             Self::Fn { .. } | Self::Tuple { .. } => None,
         }
     }
@@ -1040,6 +1056,9 @@ pub struct References {
     pub imported_modules: HashSet<EcoString>,
     pub value_references: ReferenceMap,
     pub type_references: ReferenceMap,
+    pub module_references: HashMap<EcoString, Vec<ModuleNameReference>>,
+    pub label_references: HashMap<RecordLabel, Vec<LabelReference>>,
+    pub label_definitions: HashMap<RecordLabel, Vec<LabelDefinition>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1420,6 +1439,13 @@ impl TypeVar {
         }
     }
 
+    pub fn named_type_name_and_package(&self) -> Option<(EcoString, EcoString, EcoString)> {
+        match self {
+            Self::Link { type_ } => type_.named_type_name_and_package(),
+            Self::Unbound { .. } | Self::Generic { .. } => None,
+        }
+    }
+
     pub fn named_type_information(&self) -> Option<(EcoString, EcoString, Vec<Arc<Type>>)> {
         match self {
             Self::Link { type_ } => type_.named_type_information(),
@@ -1636,7 +1662,7 @@ fn unify_unbound_type(type_: &Type, own_id: u64) -> Result<(), UnifyError> {
     match type_ {
         Type::Named { arguments, .. } => {
             for argument in arguments {
-                unify_unbound_type(argument, own_id)?
+                unify_unbound_type(argument, own_id)?;
             }
             Ok(())
         }
@@ -1650,7 +1676,7 @@ fn unify_unbound_type(type_: &Type, own_id: u64) -> Result<(), UnifyError> {
 
         Type::Tuple { elements, .. } => {
             for element in elements {
-                unify_unbound_type(element, own_id)?
+                unify_unbound_type(element, own_id)?;
             }
             Ok(())
         }

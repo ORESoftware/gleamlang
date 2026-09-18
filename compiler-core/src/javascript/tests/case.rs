@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2021 The Gleam contributors
+
 use crate::assert_js;
 
 #[test]
@@ -1058,6 +1061,26 @@ pub fn go() {
     )
 }
 
+// https://github.com/gleam-lang/gleam/issues/5748
+#[test]
+fn no_duplicate_let_when_rebinding_variable_after_directly_matching_case() {
+    assert_js!(
+        r#"
+pub fn go() {
+  let n = 1
+  case True {
+    True -> {
+      let n = 99
+      n
+    }
+    False -> 0
+  }
+  let n = n + 5
+  n
+}"#
+    )
+}
+
 #[test]
 fn semicolon_exists_with_directly_matching_case() {
     assert_js!(
@@ -1084,4 +1107,23 @@ pub fn go() {
   {2 + 4} * 2
 }"#
     )
+}
+
+// https://github.com/gleam-lang/gleam/issues/6029
+#[test]
+fn bit_array_slice_float_with_number_constructor() {
+    assert_js!(
+        "
+pub type Number {
+  Number(Int)
+}
+
+pub fn go(bit_array) {
+  case bit_array {
+    <<f:float>> -> f
+    _ -> 0.0
+  }
+}
+"
+    );
 }

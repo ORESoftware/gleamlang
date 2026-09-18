@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 #[cfg(test)]
 mod tests;
 
@@ -8,6 +11,7 @@ use crate::error::{DefinedModuleOrigin, FailedModule, SkipReason, SkippedModule}
 use crate::io::files_with_extension;
 use crate::line_numbers::{self, LineNumbers};
 use crate::type_::PRELUDE_MODULE_NAME;
+use crate::type_::printer::Names;
 use crate::{
     Error, Result, Warning,
     ast::{SrcSpan, TypedModule, UntypedModule},
@@ -20,7 +24,7 @@ use crate::{
     codegen::{Erlang, ErlangApp, JavaScript, TypeScriptDeclarations},
     config::PackageConfig,
     dep_tree, error,
-    io::{BeamCompiler, CommandExecutor, FileSystemReader, FileSystemWriter, Stdio},
+    io::{BeamCompilerIO, CommandExecutor, FileSystemReader, FileSystemWriter, Stdio},
     parse::extra::ModuleExtra,
     paths, type_,
     uid::UniqueIdGenerator,
@@ -76,7 +80,7 @@ pub struct PackageCompiler<'a, IO> {
 
 impl<'a, IO> PackageCompiler<'a, IO>
 where
-    IO: FileSystemReader + FileSystemWriter + CommandExecutor + BeamCompiler + Clone,
+    IO: FileSystemReader + FileSystemWriter + CommandExecutor + BeamCompilerIO + Clone,
 {
     pub fn new(
         config: &'a PackageConfig,
@@ -235,7 +239,7 @@ where
         //     modules
         // };
 
-        if let Err(error) = self.perform_codegen(&modules) {
+        if let Err(error) = self.perform_codegen(&modules, &cached_module_names) {
             return error.into();
         }
 
@@ -348,7 +352,11 @@ where
         Ok(())
     }
 
-    fn perform_codegen(&mut self, modules: &[Module]) -> Result<()> {
+    fn perform_codegen(
+        &mut self,
+        modules: &[Module],
+        cached_module_names: &[EcoString],
+    ) -> Result<()> {
         if !self.perform_codegen {
             tracing::debug!("skipping_codegen");
             return Ok(());
@@ -366,7 +374,7 @@ where
                 prelude_location,
             ),
             TargetCodegenConfiguration::Erlang { app_file } => {
-                self.perform_erlang_codegen(modules, app_file.as_ref())
+                self.perform_erlang_codegen(modules, cached_module_names, app_file.as_ref())
             }
         }
     }
@@ -374,6 +382,7 @@ where
     fn perform_erlang_codegen(
         &mut self,
         modules: &[Module],
+        cached_module_names: &[EcoString],
         app_file_config: Option<&ErlangAppCodegenConfiguration>,
     ) -> Result<(), Error> {
         let mut written = HashSet::new();
@@ -414,6 +423,7 @@ where
                 io,
                 &self.config,
                 modules,
+                cached_module_names,
                 native_modules,
             )?;
         }
@@ -717,7 +727,7 @@ fn analyse(
                 let _ = failed_modules.insert(
                     name.clone(),
                     FailedModule {
-                        names: Default::default(),
+                        names: Box::new(Names::new()),
                         path: path.clone(),
                         src: code.clone(),
                         errors,

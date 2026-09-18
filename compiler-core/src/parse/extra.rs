@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2021 The Gleam contributors
+
 use std::cmp::Ordering;
 
 use ecow::EcoString;
@@ -16,7 +19,7 @@ pub struct ModuleExtra {
 
 impl ModuleExtra {
     pub fn new() -> Self {
-        Default::default()
+        Self::default()
     }
 
     /// Detects if a byte index is in a comment context

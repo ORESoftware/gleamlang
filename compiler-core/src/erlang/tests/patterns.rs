@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2021 The Gleam contributors
+
 use crate::assert_erl;
 
 #[test]
@@ -120,5 +123,18 @@ fn string_prefix_as_pattern_with_assertion() {
   let assert \"a\" as a <> rest = \"wibble\"
   a
 }"
+    );
+}
+
+#[test]
+fn aliased_discard_pattern_in_bit_array_later_used() {
+    assert_erl!(
+        r#"
+pub fn main(x) {
+  case x {
+    <<_ as b>> -> b + 2
+    _ -> 0
+  }
+}"#
     );
 }

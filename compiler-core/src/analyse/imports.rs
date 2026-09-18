@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2023 The Gleam contributors
+
 use ecow::EcoString;
 
 use crate::{
@@ -40,7 +43,7 @@ impl<'context, 'problems> Importer<'context, 'problems> {
     ) -> Environment<'context> {
         let mut importer = Self::new(origin, env, problems);
         for import in imports {
-            importer.register_import(import)
+            importer.register_import(import);
         }
         importer.environment
     }
@@ -116,12 +119,17 @@ impl<'context, 'problems> Importer<'context, 'problems> {
             Publicity::Private,
         );
 
+        let alias_location = SrcSpan {
+            start: import.name_location().end,
+            end: import.location.end,
+        };
+
         self.environment.references.register_type_reference(
             type_info.module.clone(),
             import.name.clone(),
             imported_name,
-            import.imported_name_location,
-            ReferenceKind::Import,
+            import.name_location(),
+            ReferenceKind::Import(alias_location),
         );
 
         if let Err(e) = self
@@ -153,7 +161,7 @@ impl<'context, 'problems> Importer<'context, 'problems> {
                     self.problems.error(Error::UnsupportedExpressionTarget {
                         target: self.environment.target,
                         location,
-                    })
+                    });
                 }
 
                 self.environment.insert_variable(
@@ -194,12 +202,17 @@ impl<'context, 'problems> Importer<'context, 'problems> {
                     Publicity::Private,
                 );
 
+                let alias_location = SrcSpan {
+                    start: import.name_location().end,
+                    end: import.location.end,
+                };
+
                 self.environment.references.register_value_reference(
                     module.clone(),
                     import_name.clone(),
                     used_name,
-                    import.imported_name_location,
-                    ReferenceKind::Import,
+                    import.name_location(),
+                    ReferenceKind::Import(alias_location),
                 );
             }
             ValueConstructorVariant::ModuleConstant { module, .. }
@@ -212,16 +225,22 @@ impl<'context, 'problems> Importer<'context, 'problems> {
                     location,
                     Publicity::Private,
                 );
+
+                let alias_location = SrcSpan {
+                    start: import.name_location().end,
+                    end: import.location.end,
+                };
+
                 self.environment.references.register_value_reference(
                     module.clone(),
                     import_name.clone(),
                     used_name,
-                    import.imported_name_location,
-                    ReferenceKind::Import,
+                    import.name_location(),
+                    ReferenceKind::Import(alias_location),
                 );
             }
             ValueConstructorVariant::LocalVariable { .. } => {}
-        };
+        }
 
         // Check if value already was imported
         if let Some(previous) = self.environment.unqualified_imported_names.get(used_name) {
@@ -295,12 +314,15 @@ impl<'context, 'problems> Importer<'context, 'problems> {
                 import.module.clone(),
                 alias_location,
                 import.location,
+                import.module_location,
             );
         } else {
             self.environment.references.register_module(
                 used_name.clone(),
                 import.module.clone(),
                 import.location,
+                import.module_location,
+                None,
             );
         }
 

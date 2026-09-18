@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2021 The Gleam contributors
+
 use hexpm::version::Version;
 use pubgrub::Range;
 
@@ -2842,5 +2845,36 @@ pub fn main() {
   x
 }
 "
+    );
+}
+
+#[test]
+fn zero_size_int_segment() {
+    assert_js!(
+        r#"
+pub fn go() {
+  <<0:size(0), 1:size(8)>>
+}
+"#,
+    );
+}
+
+#[test]
+fn zero_size_int_segment_with_variable_value() {
+    assert_js!(
+        r#"
+pub fn go(x: Int) {
+  <<x:size(0), 1:size(8)>>
+}
+"#,
+    );
+}
+
+#[test]
+fn zero_size_int_segment_constant() {
+    assert_js!(
+        r#"
+pub const value = <<0:size(0), 1:size(8)>>
+"#,
     );
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The Gleam contributors
+
 //! Lexer for semver ranges.
 //!
 //! Breaks a string of input into an iterator of tokens that can be used with a parser.
@@ -291,12 +294,12 @@ mod tests {
     #[test]
     pub fn whitespace() {
         assert_eq!(
-            lex("  foo \t\n\rbar"),
+            lex("  wibble \t\n\rwobble"),
             vec![
                 Whitespace(0, 2),
-                AlphaNumeric("foo"),
-                Whitespace(5, 9),
-                AlphaNumeric("bar"),
+                AlphaNumeric("wibble"),
+                Whitespace(8, 12),
+                AlphaNumeric("wobble"),
             ]
         );
     }

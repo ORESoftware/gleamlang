@@ -1,6 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The Gleam contributors
+
 [package]
 name = "hexpm"
-version = "1.17.0-rc2"
+version = "1.18.0"
 authors = ["Louis Pilfold <louis@lpil.uk>"]
 edition = "2024"
 license = "Apache-2.0"
@@ -17,7 +20,7 @@ url = "2.2"
 # Byte collections
 bytes = "1"
 # gzip (de)compression
-flate2 = "1.0"
+flate2 = "1.1"
 # RSA signature and SHA256 checksum verification
 ring = "0.17"
 # PEM -> DER conversion
@@ -39,7 +42,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # toml encoding
-toml = "0.8"
+toml = "0.9"
 
 [build-dependencies]
 # Protobuf codegen

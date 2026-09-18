@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 mod printer;
 mod source_links;
 #[cfg(test)]
@@ -110,8 +113,8 @@ pub fn generate_html<IO: FileSystemReader>(
             path,
         });
 
-    let host = if is_hex_publish == DocContext::HexPublish {
-        "https://hexdocs.pm"
+    let url = if is_hex_publish == DocContext::HexPublish {
+        &format!("https://{}.hexdocs.pm", config.name.replace("_", "-"))
     } else {
         ""
     };
@@ -122,7 +125,7 @@ pub fn generate_html<IO: FileSystemReader>(
             .chain(repo_link)
             .chain([Link {
                 name: "Hex".into(),
-                path: format!("https://hex.pm/packages/{0}", config.name).to_string(),
+                path: format!("https://hex.pm/packages/{0}", config.name),
             }])
             .collect(),
         DocContext::Build => doc_links.chain(repo_link).collect(),
@@ -148,16 +151,16 @@ pub fn generate_html<IO: FileSystemReader>(
     for page in docs_pages {
         let content = fs.read(&page.source).unwrap_or_default();
         let rendered_content = render_markdown(&content, MarkdownSource::Standalone);
-        let unnest = page_unnest(&page.path);
+        let unnest = page_unnest(page.path.as_str());
 
-        let page_path_without_ext = page.path.split('.').next().unwrap_or("");
-        let page_title = match page_path_without_ext {
+        let page_path_without_extension = page.path.with_extension("");
+        let page_title = match page_path_without_extension.as_str() {
             // The index page, such as README, should not push it's page title
             "index" => format!("{} · v{}", config.name, config.version),
             // Other page title's should say so
             _other => format!("{} · {} · v{}", page.title, config.name, config.version),
         };
-        let page_meta_description = match page_path_without_ext {
+        let page_meta_description = match page_path_without_extension.as_str() {
             "index" => config.description.to_string().clone(),
             _other => "".to_owned(),
         };
@@ -175,7 +178,7 @@ pub fn generate_html<IO: FileSystemReader>(
             project_version: &config.version.to_string(),
             content: rendered_content,
             rendering_timestamp: &rendering_timestamp,
-            host,
+            url,
             unnest: &unnest,
         };
 
@@ -184,7 +187,11 @@ pub fn generate_html<IO: FileSystemReader>(
             content: Content::Text(temp.render().expect("Page template rendering")),
         });
 
-        search_items.push(search_item_for_page(&config.name, &page.path, content))
+        search_items.push(search_item_for_page(
+            &config.name,
+            page.path.as_str(),
+            content,
+        ));
     }
 
     // Generate module documentation pages
@@ -224,7 +231,7 @@ pub fn generate_html<IO: FileSystemReader>(
 
         let template = ModuleTemplate {
             gleam_version: COMPILER_VERSION,
-            host,
+            url,
             unnest,
             links: &links,
             pages: &pages,
@@ -331,7 +338,7 @@ pub fn generate_html<IO: FileSystemReader>(
 
     files.push(OutputFile {
         path: Utf8PathBuf::from("search-data.json"),
-        content: Content::Text(search_data_json.to_string()),
+        content: Content::Text(search_data_json),
     });
 
     files.push(OutputFile {
@@ -648,7 +655,7 @@ struct DocsValues<'a> {
 struct PageTemplate<'a> {
     gleam_version: &'a str,
     unnest: &'a str,
-    host: &'a str,
+    url: &'a str,
     page_title: &'a str,
     page_meta_description: &'a str,
     file_path: &'a Utf8PathBuf,
@@ -666,7 +673,7 @@ struct PageTemplate<'a> {
 struct ModuleTemplate<'a> {
     gleam_version: &'a str,
     unnest: String,
-    host: &'a str,
+    url: &'a str,
     page_title: &'a str,
     page_meta_description: &'a str,
     file_path: &'a Utf8PathBuf,

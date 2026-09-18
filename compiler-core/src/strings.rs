@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2024 The Gleam contributors
+
 use ecow::EcoString;
 use itertools::Itertools;
 
@@ -155,7 +158,7 @@ pub fn length_utf16(string: &str) -> usize {
     let mut length = 0;
 
     for char in string.chars() {
-        length += char.len_utf16()
+        length += char.len_utf16();
     }
 
     length

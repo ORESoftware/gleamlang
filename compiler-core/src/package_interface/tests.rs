@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2024 The Gleam contributors
+
 use std::time::SystemTime;
 
 use camino::Utf8PathBuf;
@@ -139,7 +142,7 @@ pub fn compile_package(
     let package: Package = package_from_module(module);
     serde_json::to_string_pretty(&PackageInterface::from_package(
         &package,
-        &Default::default(),
+        &im::HashMap::new(),
     ))
     .expect("to json")
 }
@@ -334,4 +337,16 @@ pub type Wibble {
 }
 "#
     );
+}
+
+// https://github.com/gleam-lang/gleam/issues/5957
+#[test]
+pub fn type_alias_with_two_parameters() {
+    assert_package_interface!("pub type Wibble(a, b) = Result(a, b)");
+}
+
+// https://github.com/gleam-lang/gleam/issues/5957
+#[test]
+pub fn type_alias_with_two_parameters_in_reverse() {
+    assert_package_interface!("pub type Wibble(a, b) = Result(b, a)");
 }

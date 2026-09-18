@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2024 The Gleam contributors
+
 use std::collections::HashMap;
 
 use ecow::EcoString;
@@ -189,7 +192,7 @@ impl<'a> Printer<'a> {
                         terms,
                         mapping,
                         buffer,
-                    )
+                    );
                 } else {
                     buffer.push('_');
                 }
@@ -204,7 +207,7 @@ impl<'a> Printer<'a> {
                         | Term::Infinite { .. }
                         | Term::List { .. } => {
                             buffer.push_str(", ");
-                            self.print_list(term, terms, mapping, buffer)
+                            self.print_list(term, terms, mapping, buffer);
                         }
                     }
                 } else {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2023 The Gleam contributors
+
 use std::{cell::RefCell, cmp::Reverse, collections::HashMap, rc::Rc};
 
 use crate::{Error, Result, manifest};
@@ -226,7 +229,7 @@ but it is locked to {locked_version}, which is incompatible.",
                     });
                 }
             }
-        };
+        }
     }
 
     Ok(requirements)
@@ -272,6 +275,7 @@ impl PackageFetchError {
             | hexpm::ApiError::IncorrectChecksum
             | hexpm::ApiError::Forbidden
             | hexpm::ApiError::NotReplacing
+            | hexpm::ApiError::LateDeletion
             | hexpm::ApiError::LateModification => Self::ApiError(api_error),
         }
     }
@@ -308,7 +312,7 @@ where
             locked,
             remote,
             exact_only,
-            optional_dependencies: RefCell::new(Default::default()),
+            optional_dependencies: RefCell::new(HashMap::new()),
         }
     }
 
@@ -380,7 +384,7 @@ where
             )));
         }
 
-        let mut deps: Map<PackageName, PubgrubRange> = Default::default();
+        let mut deps: Map<PackageName, PubgrubRange> = Map::default();
         for (name, dependency) in &release.requirements {
             let mut range = dependency.requirement.to_pubgrub().clone();
             let mut opt_deps = self.optional_dependencies.borrow_mut();
@@ -1060,6 +1064,7 @@ but it is locked to 0.2.0, which is incompatible."
                 requirement::Requirement::Git {
                     git: "git".into(),
                     ref_: "ref".into(),
+                    path: None,
                 },
             )]
             .into_iter()
@@ -1073,6 +1078,7 @@ but it is locked to 0.2.0, which is incompatible."
                 source: ManifestPackageSource::Git {
                     repo: "repo".into(),
                     commit: "commit".into(),
+                    path: None,
                 },
             }],
         };

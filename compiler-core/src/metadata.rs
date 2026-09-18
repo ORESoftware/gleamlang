@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 //! Seriaisation and deserialisation of Gleam compiler metadata into binary files
 //! using serde.
 
@@ -332,6 +335,7 @@ impl RemapIds {
             },
             Constant::Record {
                 location,
+                arguments_start_position,
                 module,
                 name,
                 arguments,
@@ -340,6 +344,7 @@ impl RemapIds {
                 record_constructor,
             } => Constant::Record {
                 location,
+                arguments_start_position,
                 module,
                 name,
                 arguments: arguments.map(|arguments| {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 use super::{pipe::PipeTyper, *};
 use crate::{
     STDLIB_PACKAGE_NAME,
@@ -17,7 +20,7 @@ use crate::{
     build::Target,
     exhaustiveness::{self, CompileCaseResult, CompiledCase, Reachability},
     parse::{LiteralFloatValue, PatternPosition},
-    reference::ReferenceKind,
+    reference::{LabelSyntax, ReferenceKind},
 };
 use ecow::eco_format;
 use hexpm::version::{LowestVersion, Version};
@@ -655,7 +658,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             self.problems.warning(Warning::UnreachableCodeAfterPanic {
                 location,
                 panic_position,
-            })
+            });
         }
     }
 
@@ -705,7 +708,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         } else if discarded.is_pure_value_constructor() {
             self.problems.warning(Warning::UnusedValue {
                 location: discarded.location(),
-            })
+            });
         }
     }
 
@@ -1249,8 +1252,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 self.problems.error(convert_unify_error(
                     error.list_element_mismatch(),
                     element.location(),
-                ))
-            };
+                ));
+            }
             inferred_elements.push(element);
         }
 
@@ -1264,7 +1267,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     self.problems.error(convert_unify_error(
                         error.list_tail_mismatch(),
                         tail.location(),
-                    ))
+                    ));
                 }
                 Some(Box::new(tail))
             }
@@ -1415,21 +1418,33 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         match (record_access, module_access) {
             // Record access is valid
             (Ok(record_access), _) => {
-                // If this is actually record access and not module access, and we didn't register
-                // the reference earlier, we register it now.
-                if let TypedExpr::RecordAccess { record, .. } = &record_access
-                    && let TypedExpr::Var {
+                if let TypedExpr::RecordAccess { record, label, .. } = &record_access {
+                    // The programmer wrote `record.label`, so register a
+                    // reference to the field for the language server.
+                    if let Some(type_name) = record.type_().named_type_name() {
+                        self.environment.references.register_label_reference(
+                            type_name,
+                            label.clone(),
+                            label_location,
+                            LabelSyntax::Longhand,
+                        );
+                    }
+                    // If this is actually record access and not module access,
+                    // and we didn't register the variable reference earlier, we
+                    // register it now.
+                    if let TypedExpr::Var {
                         location,
                         constructor,
                         name,
                     } = record.as_ref()
-                {
-                    self.register_value_constructor_reference(
-                        name,
-                        &constructor.variant,
-                        *location,
-                        ReferenceKind::Unqualified,
-                    )
+                    {
+                        self.register_value_constructor_reference(
+                            name,
+                            &constructor.variant,
+                            *location,
+                            ReferenceKind::Unqualified,
+                        );
+                    }
                 }
                 record_access
             }
@@ -1452,12 +1467,17 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 // We only register the reference here, if we know that this is a module access.
                 // Otherwise we would register module access even if we are actually accessing
                 // the field on a record
+                let module_location =
+                    SrcSpan::new(location.start, location.start + module_alias.len() as u32);
                 self.environment.references.register_value_reference(
                     module_name.clone(),
                     label.clone(),
                     &label,
                     SrcSpan::new(field_start, location.end),
-                    ReferenceKind::Qualified,
+                    ReferenceKind::Qualified {
+                        module_alias: module_alias.clone(),
+                        module_location,
+                    },
                 );
                 TypedExpr::ModuleSelect {
                     location,
@@ -1488,7 +1508,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 )),
             ) => {
                 self.problems.error(Error::UnknownModuleValue {
-                    name: name.clone(),
+                    name,
                     module_name: module_name.clone(),
                     location,
                     value_constructors,
@@ -1611,7 +1631,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                             );
                             segment.options.push(BitArrayOption::Float {
                                 location: SrcSpan::default(),
-                            })
+                            });
                         }
 
                         UntypedExpr::Int { .. }
@@ -1648,7 +1668,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     // check if it's `size` option uses any feature that has to
                     // be tracked!
                     self.check_segment_size_expression(&segment.options);
-                };
+                }
 
                 segment
             })
@@ -1692,7 +1712,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                             );
                             segment.options.push(BitArrayOption::Float {
                                 location: SrcSpan::default(),
-                            })
+                            });
                         }
 
                         Constant::Int { .. }
@@ -1843,7 +1863,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         let expression = self.infer(expression);
         if let Err(error) = unify(type_, expression.type_()) {
             self.problems
-                .error(convert_unify_error(error, expression.location()))
+                .error(convert_unify_error(error, expression.location()));
         }
         expression
     }
@@ -1906,7 +1926,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         let left = self.infer(left);
         let right = self.infer(right);
         let unify_left = unify(input_type.clone(), left.type_());
-        let unify_right = unify(input_type.clone(), right.type_());
+        let unify_right = unify(input_type, right.type_());
 
         if unify_left.is_ok() && unify_right.is_ok() {
             // We only want to warn for redundant comparisons if it makes sense
@@ -1922,18 +1942,18 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             self.problems.error(Error::FloatOperatorOnInts {
                 operator,
                 location: SrcSpan::new(operator_start, operator_start + operator.size()),
-            })
+            });
         } else if operator.is_int_operator() && left.type_().is_float() && right.type_().is_float()
         {
             self.problems.error(Error::IntOperatorOnFloats {
                 operator,
                 location: SrcSpan::new(operator_start, operator_start + operator.size()),
-            })
+            });
         } else if operator == BinOp::AddInt && left.type_().is_string() && right.type_().is_string()
         {
             self.problems.error(Error::StringConcatenationWithAddInt {
                 location: SrcSpan::new(operator_start, operator_start + operator.size()),
-            })
+            });
         } else {
             // In all other cases we just report an error for each of the operands.
             if let Err(error) = unify_left {
@@ -2125,7 +2145,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         } = assignment;
         let value = self.expr_in_new_scope(|this| this.infer(value));
         let type_ = value.type_();
-        let kind = self.infer_assignment_kind(kind.clone());
+        let kind = self.infer_assignment_kind(kind);
 
         // Ensure the pattern matches the type of the value
         let mut pattern_typer = pattern::PatternTyper::new(
@@ -2152,7 +2172,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 .map(|type_| self.instantiate(type_, &mut hashmap![]))
             {
                 Ok(annotated_type) => {
-                    if let Err(error) = unify(annotated_type, type_.clone())
+                    if let Err(error) = unify(annotated_type, type_)
                         .map_err(|e| convert_unify_error(e, value.type_defining_location()))
                     {
                         self.problems.error(error);
@@ -2229,7 +2249,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     | Reachability::Unreachable(UnreachablePatternReason::DuplicatePattern) => {}
                 }
             }
-        };
+        }
 
         Assignment {
             location,
@@ -2358,7 +2378,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             self.previous_panics = false;
             let (typed_clause, error_typing_patterns) = self.infer_clause(clause, &typed_subjects);
             if error_typing_patterns {
-                patterns_typechecked_successfully = false
+                patterns_typechecked_successfully = false;
             }
             all_clauses_panic = all_clauses_panic && self.previous_panics;
 
@@ -2574,7 +2594,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     match self.infer_clause_guard_variable(name.clone(), location) {
                         // If the variable itself cannot be inferred as one, then
                         // it could really be a module select. We try that one
-                        // as an elternative.
+                        // as an alternative.
                         Err(error) => self.infer_guard_module_access(
                             name,
                             label,
@@ -2586,18 +2606,14 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         // so the whole expression has to be inferred as a regular
                         // record access.
                         Ok(variable) => {
-                            self.infer_guard_record_access(variable, label.clone(), label_location)
+                            self.infer_guard_record_access(variable, label, label_location)
                         }
                     }
                 } else {
                     // If it doesn't this has to be a regular record access and
-                    // we try and inferr it as such.
+                    // we try and infer it as such.
                     let inferred_container = self.infer_clause_guard(*container.clone());
-                    self.infer_guard_record_access(
-                        inferred_container,
-                        label.clone(),
-                        label_location,
-                    )
+                    self.infer_guard_record_access(inferred_container, label, label_location)
                 };
 
                 match result {
@@ -2623,8 +2639,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 let expression = self.infer_clause_guard(*expression);
                 if let Err(error) = unify(bool(), expression.type_()) {
                     self.problems
-                        .error(convert_unify_error(error, expression.location()))
-                };
+                        .error(convert_unify_error(error, expression.location()));
+                }
                 ClauseGuard::Not {
                     location,
                     expression: Box::new(expression),
@@ -2768,9 +2784,9 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
 
         // We cannot support all values in guard expressions as the BEAM does not
         let (definition_location, origin) = match &constructor.variant {
-            ValueConstructorVariant::LocalVariable {
-                location, origin, ..
-            } => (*location, origin.clone()),
+            ValueConstructorVariant::LocalVariable { location, origin } => {
+                (*location, origin.clone())
+            }
 
             ValueConstructorVariant::ModuleFn { .. } | ValueConstructorVariant::Record { .. } => {
                 return Err(Error::NonLocalClauseGuardVariable { location, name });
@@ -2851,7 +2867,10 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                                 label.clone(),
                                 &label,
                                 label_location,
-                                ReferenceKind::Qualified,
+                                ReferenceKind::Qualified {
+                                    module_alias: module_alias.clone(),
+                                    module_location,
+                                },
                             );
 
                             Ok(ClauseGuard::ModuleSelect {
@@ -2930,12 +2949,12 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     location: select_location,
                     message: message.clone(),
                     layer: Layer::Value,
-                })
+                });
             }
 
             self.environment
                 .references
-                .register_module_reference(module_alias.clone());
+                .register_module_reference_by_alias(module_alias.clone());
 
             (module.name.clone(), constructor.clone())
         };
@@ -3110,7 +3129,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         spread_start: u32,
     ) -> Result<TypedExpr, Error> {
         // infer the constructor being used
-        let typed_constructor = self.infer_or_error(constructor.clone())?;
+        let typed_constructor = self.infer_or_error(constructor)?;
         let (module, name) = match &typed_constructor {
             TypedExpr::ModuleSelect {
                 module_alias,
@@ -3253,7 +3272,16 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 // We still want to accumulate errors for all field to come!
                 if let Err(error) = unify(variant.arg_type(index), value.type_()) {
                     self.problems.error(convert_unify_error(error, *location));
-                };
+                }
+
+                if let Some(type_name) = return_type.named_type_name() {
+                    self.environment.references.register_label_reference(
+                        type_name,
+                        label.clone(),
+                        argument.label_location(),
+                        argument.label_syntax(),
+                    );
+                }
 
                 explicit_arguments.push((
                     index,
@@ -3263,14 +3291,14 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         value,
                         implicit: None,
                     },
-                ))
+                ));
             } else if variant.has_field(label) {
                 // The variant has this field but it was already removed in a
                 // previous iteration. This means we've found a duplicate field!
                 self.problems.error(Error::DuplicateArgument {
                     location: *location,
                     label: label.clone(),
-                })
+                });
             } else {
                 // Otherwise, it's just an unknown field!
                 self.problems.error(self.unknown_field_error(
@@ -3279,8 +3307,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     *location,
                     label.clone(),
                     FieldAccessUsage::RecordUpdate,
-                ))
-            };
+                ));
+            }
         }
 
         // Generate the remaining copied arguments, making sure they unify with
@@ -3335,7 +3363,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         value: record_access,
                         implicit: Some(ImplicitCallArgOrigin::RecordUpdate),
                     },
-                ))
+                ));
             } else {
                 let (accessor_type, positional_fields) =
                     match collapse_links(record.type_()).as_ref() {
@@ -3429,7 +3457,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         value: record_access,
                         implicit: Some(ImplicitCallArgOrigin::RecordUpdate),
                     },
-                ))
+                ));
             }
         }
 
@@ -3673,7 +3701,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
 
                 self.environment
                     .references
-                    .register_module_reference(module_name.clone());
+                    .register_module_reference_by_alias(module_name.clone());
 
                 module
                     .values
@@ -3705,7 +3733,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 location: *location,
                 message: message.clone(),
                 layer: Layer::Value,
-            })
+            });
         }
 
         self.narrow_implementations(*location, &variant)?;
@@ -3714,16 +3742,15 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             ReferenceRegistration::DoNotRegister => (),
 
             ReferenceRegistration::Register | ReferenceRegistration::VariableArgument { .. } => {
-                self.register_value_constructor_reference(
-                    name,
-                    &variant,
-                    *location,
-                    if module.is_some() {
-                        ReferenceKind::Qualified
-                    } else {
-                        ReferenceKind::Unqualified
-                    },
-                );
+                let kind = if let Some((module_alias, module_location)) = module {
+                    ReferenceKind::Qualified {
+                        module_alias: module_alias.clone(),
+                        module_location: *module_location,
+                    }
+                } else {
+                    ReferenceKind::Unqualified
+                };
+                self.register_value_constructor_reference(name, &variant, *location, kind);
             }
         }
 
@@ -3803,7 +3830,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     referenced_name,
                     location,
                     ReferenceKind::Alias,
-                )
+                );
             }
             ValueConstructorVariant::ModuleFn { name, module, .. }
             | ValueConstructorVariant::Record { name, module, .. }
@@ -3814,10 +3841,10 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     referenced_name,
                     location,
                     kind,
-                )
+                );
             }
             ValueConstructorVariant::LocalVariable { .. } => {
-                self.environment.increment_usage(referenced_name)
+                self.environment.increment_usage(referenced_name);
             }
         }
     }
@@ -4044,7 +4071,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 } else {
                     self.problems.error(convert_unify_error(
                         UnifyError::CouldNotUnify {
-                            expected: expected_type.clone(),
+                            expected: expected_type,
                             given: typed_record_type,
                             situation: None,
                         },
@@ -4077,6 +4104,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
 
                 let mut final_arguments = base_arguments;
                 for argument in arguments {
+                    let syntax = argument.label_syntax();
+                    let label_location = argument.label_location();
                     if argument.uses_label_shorthand() {
                         self.track_feature_usage(
                             FeatureKind::LabelShorthandSyntax,
@@ -4096,7 +4125,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         } else {
                             self.problems.error(self.unknown_field_error(
                                 field_map.fields.keys().cloned().collect(),
-                                expected_type.clone(),
+                                expected_type,
                                 argument.location,
                                 label.clone(),
                                 FieldAccessUsage::Other,
@@ -4113,6 +4142,15 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         self.problems
                             .error(convert_unify_error(error, typed_value.location()));
                         return self.new_invalid_constant(location);
+                    }
+
+                    if let Some(type_name) = expected_type.named_type_name() {
+                        self.environment.references.register_label_reference(
+                            type_name,
+                            label.clone(),
+                            label_location,
+                            syntax,
+                        );
                     }
 
                     let _ = update_argument_indices.insert(index as usize);
@@ -4164,8 +4202,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                                 Error::UnsafeRecordUpdate {
                                     location: record.base.location(),
                                     reason: UnsafeRecordUpdateReason::IncompatibleFieldTypes {
-                                        constructed_variant: expected_type.clone(),
-                                        record_variant: typed_record_type.clone(),
+                                        constructed_variant: expected_type,
+                                        record_variant: typed_record_type,
                                         expected_field_type: expected,
                                         record_field_type: given,
                                         field,
@@ -4182,6 +4220,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 Constant::Record {
                     module,
                     location,
+                    arguments_start_position: constructor_location.end,
                     name,
                     arguments: Some(final_arguments),
                     type_: expected_type,
@@ -4193,10 +4232,17 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             Constant::Record {
                 module,
                 location,
+                arguments_start_position,
                 name,
                 arguments,
                 ..
-            } => self.infer_constant_record(module, location, name, arguments),
+            } => self.infer_constant_record(
+                module,
+                location,
+                arguments_start_position,
+                name,
+                arguments,
+            ),
 
             Constant::Var {
                 location,
@@ -4257,8 +4303,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         error
                             .operator_situation(BinOp::Concatenate)
                             .into_error(left.location()),
-                    )
-                };
+                    );
+                }
 
                 let right = self.infer_const(&None, *right);
                 if let Err(error) = unify(string(), right.type_()) {
@@ -4266,8 +4312,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         error
                             .operator_situation(BinOp::Concatenate)
                             .into_error(right.location()),
-                    )
-                };
+                    );
+                }
 
                 Constant::StringConcatenation {
                     location,
@@ -4284,7 +4330,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     let message = self.infer_const(&None, *message);
                     if let Err(error) = unify(string(), message.type_()) {
                         self.problems
-                            .error(convert_unify_error(error, message.location()))
+                            .error(convert_unify_error(error, message.location()));
                     }
                     Box::new(message)
                 });
@@ -4309,6 +4355,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         &mut self,
         module: Option<(EcoString, SrcSpan)>,
         location: SrcSpan,
+        arguments_start_position: u32,
         name: EcoString,
         arguments: Option<Vec<CallArg<UntypedConstant>>>,
     ) -> Constant<Arc<Type>> {
@@ -4326,13 +4373,18 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 arity: arguments.len(),
             });
 
-        let constructor = match self.infer_value_constructor(&module, &name, &location, usage) {
-            Ok(constructor) => constructor,
-            Err(error) => {
-                self.problems.error(error);
-                return self.new_invalid_constant(location);
-            }
+        let constructor_location = SrcSpan {
+            start: location.start,
+            end: arguments_start_position,
         };
+        let constructor =
+            match self.infer_value_constructor(&module, &name, &constructor_location, usage) {
+                Ok(constructor) => constructor,
+                Err(error) => {
+                    self.problems.error(error);
+                    return self.new_invalid_constant(location);
+                }
+            };
 
         let field_map = match &constructor.variant {
             ValueConstructorVariant::Record { field_map, .. } => field_map.clone(),
@@ -4356,6 +4408,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             return Constant::Record {
                 module,
                 location,
+                arguments_start_position,
                 name,
                 arguments: None,
                 type_: constructor.type_.clone(),
@@ -4438,7 +4491,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 let value = self.infer_const(&None, value);
                 if let Err(error) = unify(type_.clone(), value.type_()) {
                     self.problems
-                        .error(convert_unify_error(error, value.location()))
+                        .error(convert_unify_error(error, value.location()));
                 }
                 CallArg {
                     label,
@@ -4448,6 +4501,41 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 }
             })
             .collect_vec();
+
+        // Register a reference to each labelled field so the language server can
+        // offer go-to-definition, find-references and rename on record fields. We
+        // do this before adding back the ignored arguments below, as those are
+        // synthetic placeholders without a real value: their labels are
+        // registered using the locations captured before the values were
+        // discarded.
+        if let Some(type_name) = expected_return.named_type_name() {
+            for argument in &typed_arguments {
+                if let Some(label) = &argument.label
+                    && let Some(label_location) = argument.label_location()
+                {
+                    self.environment.references.register_label_reference(
+                        type_name.clone(),
+                        label.clone(),
+                        label_location,
+                        argument.label_syntax(),
+                    );
+                }
+            }
+
+            for argument in &ignored_labelled_arguments {
+                if let Some(label) = &argument.label
+                    && let Some(label_location) = argument.label_location
+                    && argument.implicit.is_none()
+                {
+                    self.environment.references.register_label_reference(
+                        type_name.clone(),
+                        label.clone(),
+                        label_location,
+                        argument.syntax,
+                    );
+                }
+            }
+        }
 
         // Now if we had supplied less arguments than required and some of those
         // were labelled, in the previous step we would have got rid of those
@@ -4461,6 +4549,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             label,
             location,
             implicit,
+            ..
         } in ignored_labelled_arguments
         {
             typed_arguments.push(CallArg {
@@ -4472,12 +4561,13 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 },
                 implicit,
                 location,
-            })
+            });
         }
 
         Constant::Record {
             module,
             location,
+            arguments_start_position,
             name,
             arguments: Some(typed_arguments),
             type_: expected_return,
@@ -4578,7 +4668,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             let tail = self.infer_const(&None, *tail);
             if let Err(error) = unify(type_.clone(), tail.type_()) {
                 self.problems
-                    .error(convert_unify_error(error, tail.location()))
+                    .error(convert_unify_error(error, tail.location()));
             }
             Some(Box::new(tail))
         } else {
@@ -4716,7 +4806,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         arity: usize,
     ) -> TypedExpr {
         match self.infer_var(
-            name.clone(),
+            name,
             location,
             ValueUsage::Call { arity },
             ReferenceRegistration::Register,
@@ -4744,6 +4834,20 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         return_annotation: Option<TypeAst>,
         location: SrcSpan,
     ) -> TypedExpr {
+        // The pass below speculatively infers the call arguments to discover
+        // their types, which are used to type any unannotated parameters of
+        // the function literal being called. The arguments are then inferred
+        // in `do_infer_call_with_known_fun`, so any diagnostics recorded here
+        // would be reported twice, compounding to 2^N copies for N nested
+        // `use`s. To prevent that we discard any problems this pass records
+        // and restore the inference state, so the real pass behaves as if this
+        // one never ran.
+        // https://github.com/gleam-lang/gleam/issues/3899
+        let problems_before_speculation = std::mem::take(self.problems);
+        let previous_panics = self.previous_panics;
+        let already_warned_for_unreachable_code = self.already_warned_for_unreachable_code;
+        let purity = self.purity;
+
         let typed_call_arguments: Vec<Arc<Type>> = call_arguments
             .iter()
             .map(|argument| {
@@ -4754,6 +4858,12 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 .type_()
             })
             .collect_vec();
+
+        *self.problems = problems_before_speculation;
+        self.previous_panics = previous_panics;
+        self.already_warned_for_unreachable_code = already_warned_for_unreachable_code;
+        self.purity = purity;
+
         self.infer_fn(
             arguments,
             &typed_call_arguments,
@@ -4860,7 +4970,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 });
             }
             arguments.push(last);
-        };
+        }
 
         // Ensure that the given args have the correct types
         let arguments_count = arguments_types.len();
@@ -4903,7 +5013,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                     self.warn_for_unreachable_code(
                         value.location(),
                         PanicPosition::PreviousFunctionArgument,
-                    )
+                    );
                 }
 
                 let value = self.infer_call_argument(
@@ -4923,6 +5033,43 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             })
             .collect();
 
+        // Register a reference to each labelled field so the language server can
+        // offer go-to-definition, find-references and rename on record fields. We
+        // do this before adding back the ignored arguments below, as those are
+        // synthetic placeholders without a real value: their labels are
+        // registered using the locations captured before the values were
+        // discarded.
+        if fun.is_record_constructor_function()
+            && let Some(type_name) = return_type.named_type_name()
+        {
+            for argument in &typed_arguments {
+                if let Some(label) = &argument.label
+                    && let Some(label_location) = argument.label_location()
+                {
+                    self.environment.references.register_label_reference(
+                        type_name.clone(),
+                        label.clone(),
+                        label_location,
+                        argument.label_syntax(),
+                    );
+                }
+            }
+
+            for argument in &ignored_labelled_arguments {
+                if let Some(label) = &argument.label
+                    && let Some(label_location) = argument.label_location
+                    && argument.implicit.is_none()
+                {
+                    self.environment.references.register_label_reference(
+                        type_name.clone(),
+                        label.clone(),
+                        label_location,
+                        argument.syntax,
+                    );
+                }
+            }
+        }
+
         // Now if we had supplied less arguments than required and some of those
         // were labelled, in the previous step we would have got rid of those
         // _before_ typing.
@@ -4935,6 +5082,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
             label,
             location,
             implicit,
+            ..
         } in ignored_labelled_arguments
         {
             typed_arguments.push(CallArg {
@@ -4946,7 +5094,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                 },
                 implicit,
                 location,
-            })
+            });
         }
 
         // We don't want to emit a warning for unreachable function call if the
@@ -5162,7 +5310,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         }
                     }
                     ArgNames::Discard { .. } | ArgNames::LabelledDiscard { .. } => (),
-                };
+                }
             }
 
             if let Ok(body) = Vec1::try_from_vec(body) {
@@ -5192,8 +5340,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         },
                         type_: body_typer.new_unbound_var(),
                         extra_information: None,
-                    }))
-                };
+                    }));
+                }
 
                 Ok((arguments, body.to_vec()))
             } else {
@@ -5275,7 +5423,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         let location = SrcSpan::new(first.location().start, last.location().end);
 
                         self.problems
-                            .warning(Warning::UnreachableCasePattern { location, reason })
+                            .warning(Warning::UnreachableCasePattern { location, reason });
                     }
                 }
             }
@@ -5303,7 +5451,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         feature_kind,
                         minimum_required_version: minimum_required_version.clone(),
                         wrongfully_allowed_version: lowest_allowed_version,
-                    })
+                    });
             }
         }
 
@@ -5344,7 +5492,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
 
             // Blocks and binops were added in Gleam 1.12.0!
             TypedExpr::Block { location, .. } | TypedExpr::BinOp { location, .. } => {
-                self.track_feature_usage(FeatureKind::ExpressionInSegmentSize, *location)
+                self.track_feature_usage(FeatureKind::ExpressionInSegmentSize, *location);
             }
 
             // None of these are currently supported... for now!
@@ -5420,7 +5568,7 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
         }
     }
 
-    fn fault_tolerant_match_function_type<A>(
+    fn fault_tolerant_match_function_type<A: HasLocation>(
         &mut self,
         has_labelled_arity_error: bool,
         call_kind: CallKind,
@@ -5504,6 +5652,8 @@ impl<'a, 'b> ExprTyper<'a, 'b> {
                         label: argument.label.clone(),
                         location: argument.location(),
                         implicit: argument.implicit,
+                        label_location: argument.label_location(),
+                        syntax: argument.label_syntax(),
                     })
                     .collect_vec();
 
@@ -5535,6 +5685,13 @@ struct IgnoredLabelledArgument {
     label: Option<EcoString>,
     location: SrcSpan,
     implicit: Option<ImplicitCallArgOrigin>,
+    /// The location of the label, captured before the argument's value is
+    /// discarded: the synthetic replacement value spans the whole argument,
+    /// so it can no longer tell the label and the value apart.
+    label_location: Option<SrcSpan>,
+    /// The syntax of the label, captured before the argument's value is
+    /// discarded for the same reason as `label_location`.
+    syntax: LabelSyntax,
 }
 
 /// Given a constants, this will change its type into the given one, turning
@@ -5605,6 +5762,7 @@ fn invalid_with_annotated_type(constant: TypedConstant, new_type: Arc<Type>) -> 
 
         Constant::Record {
             location,
+            arguments_start_position,
             module,
             name,
             arguments,
@@ -5613,6 +5771,7 @@ fn invalid_with_annotated_type(constant: TypedConstant, new_type: Arc<Type>) -> 
             record_constructor,
         } => Constant::Record {
             location,
+            arguments_start_position,
             module,
             name,
             arguments,
@@ -5908,7 +6067,7 @@ impl UseAssignments {
                 Pattern::Discard { name, .. } => assignments.function_arguments.push(Arg {
                     location,
                     names: ArgNames::Discard { name, location },
-                    annotation: None,
+                    annotation,
                     type_: (),
                 }),
 
@@ -5954,7 +6113,7 @@ impl UseAssignments {
                     };
                     assignments
                         .body_assignments
-                        .push(Statement::Assignment(Box::new(assignment)))
+                        .push(Statement::Assignment(Box::new(assignment)));
                 }
             }
         }
@@ -6107,7 +6266,7 @@ fn static_compare(one: &TypedExpr, other: &TypedExpr) -> StaticComparison {
                 },
                 (None, Some(_)) | (Some(_), None) => return StaticComparison::CantTell,
                 (None, None) => (),
-            };
+            }
 
             // If we can tell the two lists have a different number of items
             // then we know it's never going to match.

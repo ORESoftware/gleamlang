@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2023 The Gleam contributors
+
 use crate::assert_erl;
 
 // https://github.com/gleam-lang/gleam/issues/2163
@@ -248,4 +251,60 @@ pub fn main() {
 }
 "
     );
+}
+
+#[test]
+fn string_constant_from_another_module_is_concatenated_correctly() {
+    assert_erl!(
+        ("dep", "mod", "pub const wibble = \"wibble!\""),
+        r#"
+import mod
+
+pub fn go(x) {
+  x <> "-" <> mod.wibble
+}
+"#
+    );
+}
+
+#[test]
+fn string_constant_from_another_module_is_concatenated_correctly_2() {
+    assert_erl!(
+        ("dep", "mod", "pub const wibble = \"wibble!\""),
+        r#"
+import mod.{wibble}
+
+pub fn go(x) {
+  x <> "-" <> wibble
+}
+"#
+    );
+}
+
+// https://github.com/gleam-lang/gleam/issues/6045
+#[test]
+fn constant_string_in_bit_array_segment_test_with_utf8_option() {
+    assert_erl!(
+        r#"
+const message = "hello"
+pub fn main() {
+  let _ = <<message:utf8>>
+  Nil
+}
+"#
+    )
+}
+
+// https://github.com/gleam-lang/gleam/issues/6045
+#[test]
+fn constant_string_in_bit_array_segment_test_with_utf16_option() {
+    assert_erl!(
+        r#"
+const message = "hello"
+pub fn main() {
+  let _ = <<message:utf16>>
+  Nil
+}
+"#
+    )
 }

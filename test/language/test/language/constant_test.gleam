@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The Gleam contributors
+
 const const_int = 5
 
 const const_float = 1.0
@@ -44,4 +47,12 @@ pub fn list_1_test() {
 
 pub fn list_2_test() {
   assert const_list_2 == [1, 2]
+}
+
+const message = "hello"
+
+// https://github.com/gleam-lang/gleam/issues/6045
+pub fn constant_string_in_bit_array_segment() {
+  assert <<"hello">> == <<message:utf8>>
+  assert <<"hello":utf8>> == <<message:utf8>>
 }

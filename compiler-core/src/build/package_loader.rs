@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2022 The Gleam contributors
+
 #[cfg(test)]
 mod tests;
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::OnceLock,
     time::{Duration, SystemTime},
 };
 
@@ -12,6 +16,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use ecow::EcoString;
 use itertools::Itertools;
+use regex::Regex;
 use vec1::Vec1;
 
 use crate::{
@@ -1680,7 +1685,7 @@ impl<'a> Inputs<'a> {
     ) -> Self {
         Self {
             package,
-            collection: Default::default(),
+            collection: HashMap::new(),
             already_defined_modules,
         }
     }
@@ -1726,6 +1731,8 @@ pub struct GleamFile {
     pub path: Utf8PathBuf,
     pub module_name: EcoString,
 }
+
+static IS_GLEAM_PATH_PATTERN: OnceLock<Regex> = OnceLock::new();
 
 impl GleamFile {
     pub fn new(dir: &Utf8Path, path: Utf8PathBuf) -> Self {
@@ -1778,23 +1785,20 @@ impl GleamFile {
     }
 
     fn is_gleam_path(path: &Utf8Path, dir: &Utf8Path) -> bool {
-        use regex::Regex;
-        use std::cell::OnceCell;
-        const RE: OnceCell<Regex> = OnceCell::new();
-
-        RE.get_or_init(|| {
-            Regex::new(&format!(
-                "^({module}{slash})*{module}\\.gleam$",
-                module = "[a-z][_a-z0-9]*",
-                slash = "(/|\\\\)",
-            ))
-            .expect("is_gleam_path() RE regex")
-        })
-        .is_match(
-            path.strip_prefix(dir)
-                .expect("is_gleam_path(): strip_prefix")
-                .as_str(),
-        )
+        IS_GLEAM_PATH_PATTERN
+            .get_or_init(|| {
+                Regex::new(&format!(
+                    "^({module}{slash})*{module}\\.gleam$",
+                    module = "[a-z][_a-z0-9]*",
+                    slash = "(/|\\\\)",
+                ))
+                .expect("is_gleam_path() RE regex")
+            })
+            .is_match(
+                path.strip_prefix(dir)
+                    .expect("is_gleam_path(): strip_prefix")
+                    .as_str(),
+            )
     }
 }
 
