@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2021 The Gleam contributors
+
 pub mod memory;
 
 use crate::error::{Error, FileIoAction, FileKind, Result};
@@ -14,7 +17,25 @@ use std::{
 };
 use tar::{Archive, Entry};
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+
+/// Validates that a path is safe to use as a relative path.
+pub fn validate_safe_relative_path(path: &Utf8Path) -> Result<(), &'static str> {
+    // Absolute paths are not permitted.
+    // On Windows paths starting with \\ are drive-relative, so absolute as
+    // far as we are concerned.
+    if path.is_absolute() || (cfg!(windows) && path.starts_with("\\")) {
+        return Err("paths must be relative");
+    }
+
+    for component in path.components() {
+        if component == Utf8Component::ParentDir {
+            return Err("paths must not contain .. segments");
+        }
+    }
+
+    Ok(())
+}
 
 /// Takes in a source path and a target path and determines a relative path
 /// from source -> target.
@@ -252,7 +273,7 @@ impl DirWalker {
                     });
                 };
 
-                self.walk_queue.push_back(entry.into_path())
+                self.walk_queue.push_back(entry.into_path());
             }
         }
 
@@ -319,7 +340,7 @@ impl Stdio {
 }
 
 /// A trait used to compile Erlang and Elixir modules to BEAM bytecode.
-pub trait BeamCompiler {
+pub trait BeamCompilerIO {
     fn compile_beam(
         &self,
         out: &Utf8Path,

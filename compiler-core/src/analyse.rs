@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2018 The Gleam contributors
+
 mod imports;
 pub mod name;
 
@@ -43,6 +46,7 @@ use ecow::{EcoString, eco_format};
 use hexpm::version::Version;
 use itertools::Itertools;
 use name::{check_argument_names, check_name_case};
+use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
@@ -51,6 +55,9 @@ use std::{
 use vec1::Vec1;
 
 use self::imports::Importer;
+
+static EXTERNAL_MODULE_PATTERN: OnceLock<Regex> = OnceLock::new();
+static EXTERNAL_FUNCTION_PATTERN: OnceLock<Regex> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Inferred<T> {
@@ -298,12 +305,12 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             for definition in group {
                 match definition {
                     CallGraphNode::Function(function) => {
-                        working_functions.push(self.infer_function(function, &mut env))
+                        working_functions.push(self.infer_function(function, &mut env));
                     }
                     CallGraphNode::ModuleConstant(constant) => {
-                        working_constants.push(self.infer_module_constant(constant, &mut env))
+                        working_constants.push(self.infer_module_constant(constant, &mut env));
                     }
-                };
+                }
             }
 
             // Now that the entire group has been inferred, generalise their types.
@@ -312,7 +319,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                     inferred_constant,
                     &mut env,
                     &self.module_name,
-                ))
+                ));
             }
             for inferred_function in working_functions.drain(..) {
                 typed_functions.push(generalise_function(
@@ -343,7 +350,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
 
         // Ensure no exported values have private types in their type signature
         for value in env.module_values.values() {
-            self.check_for_type_leaks(value)
+            self.check_for_type_leaks(value);
         }
 
         // Resolve deferred type variable aliases now that all unification is
@@ -406,6 +413,9 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                         .collect(),
                     value_references: env.references.value_references,
                     type_references: env.references.type_references,
+                    module_references: env.references.module_references,
+                    label_references: env.references.label_references,
+                    label_definitions: env.references.label_definitions,
                 },
                 inline_functions: self.inline_functions,
             },
@@ -743,7 +753,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
         if let Some((module, _, location)) = &external_javascript
             && module.contains('@')
         {
-            self.track_feature_usage(FeatureKind::AtInJavascriptModules, *location)
+            self.track_feature_usage(FeatureKind::AtInJavascriptModules, *location);
         }
 
         // Assert that the inferred type matches the type of any recursive call
@@ -844,14 +854,11 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
     ) {
         use regex::Regex;
 
-        static MODULE: OnceLock<Regex> = OnceLock::new();
-        static FUNCTION: OnceLock<Regex> = OnceLock::new();
-
         let (module, function) = match external_javascript {
             None => return,
             Some((module, function, _location)) => (module, function),
         };
-        if !MODULE
+        if !EXTERNAL_MODULE_PATTERN
             .get_or_init(|| Regex::new("^[@a-zA-Z0-9\\./:_-]+$").expect("regex"))
             .is_match(module)
         {
@@ -861,7 +868,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 name: function_name.clone(),
             });
         }
-        if !FUNCTION
+        if !EXTERNAL_FUNCTION_PATTERN
             .get_or_init(|| Regex::new("^[a-zA-Z_][a-zA-Z0-9_]*$").expect("regex"))
             .is_match(function)
         {
@@ -946,7 +953,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                 location,
                 module: module_info.name.clone(),
                 package: module_info.package.clone(),
-            })
+            });
         }
 
         Some(Import {
@@ -1229,6 +1236,15 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                     None => (*location, None),
                 };
 
+                if let Some(label) = label {
+                    environment.references.register_label_definition(
+                        (environment.current_module.clone(), name.clone()),
+                        label.clone(),
+                        label_location,
+                        constructor.name.clone(),
+                    );
+                }
+
                 // Register the label for this parameter
                 if let Err(error) = field_map_builder.add(label, label_location) {
                     self.problems.error(error);
@@ -1321,7 +1337,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
             shared_accessors,
             // TODO: improve the ownership here so that we can use the
             // `return_type_constructor` below rather than looking it up twice.
-            type_: type_.clone(),
+            type_,
             variant_specific_accessors,
             variant_positional_accessors: positional_accessors,
         };
@@ -1713,7 +1729,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
                         feature_kind,
                         minimum_required_version: minimum_required_version.clone(),
                         wrongfully_allowed_version: lowest_allowed_version,
-                    })
+                    });
             }
         }
 
@@ -1741,7 +1757,7 @@ impl<'a, A> ModuleAnalyzer<'a, A> {
 fn validate_module_name(name: &EcoString) -> Result<(), Error> {
     if is_prelude_module(name) {
         return Err(Error::ReservedModuleName { name: name.clone() });
-    };
+    }
     for segment in name.split('/') {
         if crate::parse::lexer::string_to_keyword(segment).is_some() {
             return Err(Error::KeywordInModuleName {
@@ -1864,7 +1880,6 @@ fn generalise_module_constant(
         deprecation,
         implementations,
     } = constant;
-    let type_ = type_.clone();
     let type_ = type_::generalise(type_);
     let variant = ValueConstructorVariant::ModuleConstant {
         documentation: doc.as_ref().map(|(_, doc)| doc.clone()),
@@ -2136,7 +2151,7 @@ fn get_compatible_record_fields(constructors: &[TypeValueConstructor]) -> Vec<Re
             label: first_label.clone(),
             type_: first_parameter.type_.clone(),
             documentation,
-        })
+        });
     }
 
     compatible
@@ -2165,20 +2180,20 @@ fn get_type_dependencies(type_: &TypeAst) -> Vec<EcoString> {
             });
 
             for arg in arguments {
-                deps.extend(get_type_dependencies(arg))
+                deps.extend(get_type_dependencies(arg));
             }
         }
         TypeAst::Fn(TypeAstFn {
             arguments, return_, ..
         }) => {
             for arg in arguments {
-                deps.extend(get_type_dependencies(arg))
+                deps.extend(get_type_dependencies(arg));
             }
-            deps.extend(get_type_dependencies(return_))
+            deps.extend(get_type_dependencies(return_));
         }
         TypeAst::Tuple(TypeAstTuple { elements, .. }) => {
             for element in elements {
-                deps.extend(get_type_dependencies(element))
+                deps.extend(get_type_dependencies(element));
             }
         }
     }
@@ -2190,7 +2205,7 @@ fn sorted_type_aliases(aliases: &Vec<UntypedTypeAlias>) -> Result<Vec<&UntypedTy
     let mut deps: Vec<(EcoString, Vec<EcoString>)> = Vec::with_capacity(aliases.len());
 
     for alias in aliases {
-        deps.push((alias.alias.clone(), get_type_dependencies(&alias.type_ast)))
+        deps.push((alias.alias.clone(), get_type_dependencies(&alias.type_ast)));
     }
 
     let sorted_deps = dep_tree::toposort_deps(deps).map_err(|err| {

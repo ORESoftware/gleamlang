@@ -1,6 +1,9 @@
-use crate::ast::{SrcSpan, TypeAst};
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
+use crate::ast::{RecordConstructorArg, SrcSpan, TypeAst};
 use crate::diagnostic::{ExtraLabel, Label};
-use crate::error::wrap;
+use crate::error::{wrap, wrap_format};
 use crate::parse::Token;
 use ecow::EcoString;
 use itertools::Itertools;
@@ -58,6 +61,25 @@ pub struct ParseError {
     pub location: SrcSpan,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where we found an incorrect name.
+pub enum IncorrectNamePosition {
+    /// After `as`. For example: `as _wibble`.
+    AsPattern,
+    /// As a module in an import: `import _wibble`
+    Module,
+    /// As a function name: `fn _wibble()`
+    Function,
+    /// As an attribute name: `@_wibble`
+    Attribute,
+    /// As a constant name: `const _wibble = ...`
+    Constant,
+    /// As a target name: `@external(_wibble, ...)`
+    Target,
+    /// Used as a variable expression: `let a = _wibble`, `let a = _wibble(10)`
+    Variable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseErrorType {
     ExpectedEqual,              // expect "="
@@ -69,16 +91,21 @@ pub enum ParseErrorType {
     ExpectedValue,              // no value after "="
     ExpectedDefinition,         // after attributes
     ExpectedDeprecationMessage, // after "deprecated"
+    ExpectedExternalArguments,  // after "@external"
     ExpectedFunctionDefinition, // after function-only attributes
     ExpectedTargetName,         // after "@target("
     ExprLparStart,              // it seems "(" was used to start an expression
     ExtraSeparator,             // #(1,,) <- the 2nd comma is an extra separator
-    IncorrectName,              // UpName or DiscardName used when Name was expected
-    IncorrectUpName,            // Name or DiscardName used when UpName was expected
-    InvalidBitArraySegment,     // <<7:hello>> `hello` is an invalid BitArray segment
-    InvalidBitArrayUnit,        // in <<1:unit(x)>> x must be 1 <= x <= 256
-    InvalidTailPattern,         // only name and _name are allowed after ".." in list pattern
-    InvalidTupleAccess,         // only positive int literals for tuple access
+    // UpName or DiscardName used when Name was expected
+    IncorrectName {
+        // Where we found the incorrect name.
+        kind: IncorrectNamePosition,
+    },
+    IncorrectUpName,        // Name or DiscardName used when UpName was expected
+    InvalidBitArraySegment, // <<7:hello>> `hello` is an invalid BitArray segment
+    InvalidBitArrayUnit,    // in <<1:unit(x)>> x must be 1 <= x <= 256
+    InvalidTailPattern,     // only name and _name are allowed after ".." in list pattern
+    InvalidTupleAccess,     // only positive int literals for tuple access
     LexError {
         error: LexicalError,
     },
@@ -106,19 +133,35 @@ pub enum ParseErrorType {
         hint: Option<EcoString>,
     },
     UnexpectedFunction, // a function was used called outside of another function
-    // A variable was assigned or discarded on the left hand side of a <> pattern
+    /// A variable was assigned or discarded on the left hand side of a <> pattern
     ConcatPatternVariableLeftHandSide,
+    /// A variable was assigned as infix between prefix and suffix string
+    /// patterns using <>
+    ConcatPatternVariableWithSuffix {
+        name: EcoString,
+    },
     ListSpreadWithoutTail,               // let x = [1, ..]
     ExpectedFunctionBody,                // let x = fn()
     RedundantInternalAttribute,          // for a private definition marked as internal
     InvalidModuleTypePattern,            // for patterns that have a dot like: `name.thing`
     ListPatternSpreadFollowedByElements, // When there is a pattern after a spread [..rest, pattern]
+
+    /// This happens when someone forgets to write the type constructor around
+    /// its fields in a custom type definition. For example:
+    ///
+    /// ```gleam
+    /// pub type Wibble {
+    ///   String,
+    ///   field: Int,
+    ///   field_2: a,
+    /// }
+    /// ```
     ExpectedRecordConstructor {
-        name: EcoString,
+        type_name: EcoString,
         public: bool,
         opaque: bool,
-        field: EcoString,
-        field_type: Option<Box<TypeAst>>,
+        /// Those are the fields that have been written.
+        fields: Vec<RecordConstructorArg<()>>,
     },
     CallInClauseGuard, // case x { _ if f() -> 1 }
     IfExpression,
@@ -223,6 +266,13 @@ impl ParseErrorType {
                 extra_labels: vec![],
             },
 
+            ParseErrorType::ExpectedExternalArguments => ParseErrorDetails {
+                text: "".into(),
+                hint: Some("See https://tour.gleam.run/advanced-features/externals/".into()),
+                label_text: "This attribute is incomplete".into(),
+                extra_labels: vec![],
+            },
+
             ParseErrorType::ExpectedFunctionDefinition => ParseErrorDetails {
                 text: "".into(),
                 hint: None,
@@ -255,15 +305,26 @@ tuples are created with `#(` and `)`."
                 extra_labels: vec![],
             },
 
-            ParseErrorType::IncorrectName => ParseErrorDetails {
-                text: "".into(),
-                hint: Some(wrap(
-                    "Variable and module names start with a lowercase letter, \
-and can contain a-z, 0-9, or _.",
-                )),
-                label_text: "I'm expecting a lowercase name here".into(),
-                extra_labels: vec![],
-            },
+            ParseErrorType::IncorrectName { kind } => {
+                let subject = match kind {
+                    IncorrectNamePosition::AsPattern => "A name after `as`",
+                    IncorrectNamePosition::Module => "A module name",
+                    IncorrectNamePosition::Function => "A function name",
+                    IncorrectNamePosition::Attribute => "An attribute name",
+                    IncorrectNamePosition::Constant => "A constant name",
+                    IncorrectNamePosition::Target => "A target name",
+                    IncorrectNamePosition::Variable => "A variable name",
+                };
+                ParseErrorDetails {
+                    text: wrap_format!(
+                        "{subject} must start with a lowercase letter, and can \
+contain a-z, 0-9, or _.",
+                    ),
+                    hint: None,
+                    label_text: "I'm expecting a lowercase name here".into(),
+                    extra_labels: vec![],
+                }
+            }
 
             ParseErrorType::IncorrectUpName => ParseErrorDetails {
                 text: "".into(),
@@ -554,6 +615,21 @@ utf16_codepoint, utf32_codepoint, signed, unsigned, big, little, native, size, u
                 extra_labels: vec![],
             },
 
+            ParseErrorType::ConcatPatternVariableWithSuffix { name } => ParseErrorDetails {
+                text: [
+                    "A string pattern can only match on a literal string prefix.",
+                    "",
+                    &wrap_format!(
+                        "Matching on a literal suffix is not possible, because `{name}` \
+would have an unknown size."
+                    ),
+                ]
+                .join("\n"),
+                hint: None,
+                label_text: "This pattern is not allowed".into(),
+                extra_labels: vec![],
+            },
+
             ParseErrorType::UnexpectedFunction => ParseErrorDetails {
                 text: "".into(),
                 hint: None,
@@ -619,11 +695,10 @@ See: https://tour.gleam.run/flow-control/case-expressions/"
             },
 
             ParseErrorType::ExpectedRecordConstructor {
-                name,
+                type_name,
                 public,
                 opaque,
-                field,
-                field_type,
+                fields,
             } => {
                 let (accessor, opaque) = match *public {
                     true if *opaque => ("pub ", "opaque "),
@@ -631,22 +706,29 @@ See: https://tour.gleam.run/flow-control/case-expressions/"
                     false => ("", ""),
                 };
 
-                let mut annotation = EcoString::new();
-                match field_type {
-                    Some(t) => t.print(&mut annotation),
-                    None => annotation.push_str("Type"),
-                };
+                let fields = fields
+                    .iter()
+                    .map(|field| {
+                        let mut type_ = EcoString::new();
+                        field.ast.print(&mut type_);
+
+                        match field.label.as_ref() {
+                            Some((_, label)) => format!("    {label}: {type_},"),
+                            None => format!("    {type_},"),
+                        }
+                    })
+                    .join("\n");
 
                 ParseErrorDetails {
-                    text: [
-                        "Each custom type variant must have a constructor:\n".into(),
-                        format!("{accessor}{opaque}type {name} {{"),
-                        format!("  {name}("),
-                        format!("    {field}: {annotation},"),
-                        "  )".into(),
-                        "}".into(),
-                    ]
-                    .join("\n"),
+                    text: format!(
+                        "Each custom type variant must have a constructor:
+
+{accessor}{opaque}type {type_name} {{
+  {type_name}(
+{fields}
+  )
+}}"
+                    ),
                     hint: None,
                     label_text: "I was not expecting this".into(),
                     extra_labels: vec![],

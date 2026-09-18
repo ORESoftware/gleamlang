@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 use super::Error;
 use crate::{
     ast::{CallArg, SrcSpan},
@@ -236,7 +239,7 @@ impl FieldMapBuilder {
                 label: label.clone(),
                 location,
             });
-        };
+        }
         self.any_labels = true;
         Ok(())
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 use super::*;
 use crate::{
     analyse::TargetSupport,
@@ -96,9 +99,16 @@ macro_rules! assert_module_error {
 
         let mut output = String::from("----- SOURCE CODE\n");
         for (name, src) in [$(($name, $module_src)),*] {
-            output.push_str(&format!("-- {name}.gleam\n{src}\n\n"));
+            output.push_str("-- ");
+            output.push_str(name);
+            output.push_str(".gleam\n");
+            output.push_str(src);
+            output.push_str("\n\n");
         }
-        output.push_str(&format!("-- main.gleam\n{}\n\n----- ERROR\n{error}", $src));
+        output.push_str("-- main.gleam\n");
+        output.push_str($src);
+        output.push_str("\n\n----- ERROR\n");
+        output.push_str(&error);
         insta::assert_snapshot!(insta::internals::AutoName, output, $src);
     };
 
@@ -112,9 +122,16 @@ macro_rules! assert_module_error {
 
         let mut output = String::from("----- SOURCE CODE\n");
         for (name, src) in [$(($name, $module_src)),*] {
-            output.push_str(&format!("-- {name}.gleam\n{src}\n\n"));
+            output.push_str("-- ");
+            output.push_str(name);
+            output.push_str(".gleam\n");
+            output.push_str(src);
+            output.push_str("\n\n");
         }
-        output.push_str(&format!("-- main.gleam\n{}\n\n----- ERROR\n{error}", $src));
+        output.push_str("-- main.gleam\n");
+        output.push_str($src);
+        output.push_str("\n\n----- ERROR\n");
+        output.push_str(&error);
         insta::assert_snapshot!(insta::internals::AutoName, output, $src);
     };
 }
@@ -240,13 +257,21 @@ macro_rules! assert_warning {
 
         let mut output = String::from("----- SOURCE CODE\n");
         for (name, src) in [$(($name, $module_src)),*] {
-            output.push_str(&format!("-- {name}.gleam\n{src}\n\n"));
+            output.push_str("-- ");
+            output.push_str(name);
+            output.push_str(".gleam\n");
+            output.push_str(src);
+            output.push_str("\n\n");
         }
-        output.push_str(&format!("-- main.gleam\n{}\n\n----- WARNING\n{warning}", $src));
+
+        output.push_str("-- main.gleam\n");
+        output.push_str($src);
+        output.push_str("\n\n----- WARNING\n");
+        output.push_str(&warning);
         insta::assert_snapshot!(insta::internals::AutoName, output, $src);
     };
 
-    ($(($package:expr, $name:expr, $module_src:literal)),+, $src:expr) => {
+    ($(($package:expr, $name:expr, $module_src:literal)),+, $src:literal $(,)?) => {
         let warning = $crate::type_::tests::get_printed_warnings(
             $src,
             vec![$(($package, $name, $module_src)),*],
@@ -257,9 +282,17 @@ macro_rules! assert_warning {
 
         let mut output = String::from("----- SOURCE CODE\n");
         for (name, src) in [$(($name, $module_src)),*] {
-            output.push_str(&format!("-- {name}.gleam\n{src}\n\n"));
+            output.push_str("-- ");
+            output.push_str(name);
+            output.push_str(".gleam\n");
+            output.push_str(src);
+            output.push_str("\n\n");
         }
-        output.push_str(&format!("-- main.gleam\n{}\n\n----- WARNING\n{warning}", $src));
+
+        output.push_str("-- main.gleam\n");
+        output.push_str($src);
+        output.push_str("\n\n----- WARNING\n");
+        output.push_str(&warning);
         insta::assert_snapshot!(insta::internals::AutoName, output, $src);
     };
 }
@@ -341,7 +374,7 @@ macro_rules! assert_no_warnings {
         let warnings = $crate::type_::tests::get_warnings($src, vec![], crate::build::Target::Erlang, None);
         assert_eq!(warnings, vec![]);
     };
-    ($(($name:expr, $module_src:literal)),+, $src:expr $(,)?) => {
+    ($(($name:expr, $module_src:literal)),+, $src:literal $(,)?) => {
         let warnings = $crate::type_::tests::get_warnings(
             $src,
             vec![$(("thepackage", $name, $module_src)),*],
@@ -350,7 +383,7 @@ macro_rules! assert_no_warnings {
         );
         assert_eq!(warnings, vec![]);
     };
-    ($(($package:expr, $name:expr, $module_src:literal)),+, $src:expr $(,)?) => {
+    ($(($package:expr, $name:expr, $module_src:literal)),+, $src:literal $(,)?) => {
         let warnings = $crate::type_::tests::get_warnings(
             $src,
             vec![$(($package, $name, $module_src)),*],
@@ -568,7 +601,7 @@ pub fn module_error_with_target(
     let (error, names) = match outcome {
         Outcome::Ok(_) => panic!("should infer an error"),
         Outcome::PartialFailure(ast, errors) => (errors.into(), ast.names),
-        Outcome::TotalFailure(errors) => (errors.into(), Default::default()),
+        Outcome::TotalFailure(errors) => (errors.into(), Names::new()),
     };
 
     let error = Error::Type {
@@ -608,7 +641,7 @@ pub fn internal_module_error_with_target(
     let (error, names) = match outcome {
         Outcome::Ok(_) => panic!("should infer an error"),
         Outcome::PartialFailure(ast, errors) => (errors.into(), ast.names),
-        Outcome::TotalFailure(errors) => (errors.into(), Default::default()),
+        Outcome::TotalFailure(errors) => (errors.into(), Names::new()),
     };
 
     let error = Error::Type {
@@ -685,19 +718,19 @@ fn field_map_reorder_test() {
         arguments: vec![
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("1"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("2"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("3"),
             },
@@ -706,19 +739,19 @@ fn field_map_reorder_test() {
         expected_arguments: vec![
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("1"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("2"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("3"),
             },
@@ -732,19 +765,19 @@ fn field_map_reorder_test() {
         arguments: vec![
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("1"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("2"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: Some("last".into()),
                 value: int("3"),
             },
@@ -753,19 +786,19 @@ fn field_map_reorder_test() {
         expected_arguments: vec![
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("1"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: None,
                 value: int("2"),
             },
             CallArg {
                 implicit: None,
-                location: Default::default(),
+                location: SrcSpan::default(),
                 label: Some("last".into()),
                 value: int("3"),
             },
@@ -781,8 +814,8 @@ fn infer_module_type_retention_test() {
         name: "ok".into(),
         definitions: vec![],
         type_info: (),
-        names: Default::default(),
-        unused_definition_positions: Default::default(),
+        names: Names::new(),
+        unused_definition_positions: HashSet::new(),
     };
     let direct_dependencies = HashMap::from_iter(vec![]);
     let ids = UniqueIdGenerator::new();
@@ -2939,10 +2972,10 @@ fn assert_suitable_main_function_not_module_function() {
         type_: fn_(vec![], int()),
         variant: ValueConstructorVariant::ModuleConstant {
             documentation: None,
-            location: Default::default(),
+            location: SrcSpan::default(),
             module: "module".into(),
             literal: Constant::Int {
-                location: Default::default(),
+                location: SrcSpan::default(),
                 value: "1".into(),
                 int_value: 1.into(),
             },
@@ -2973,7 +3006,7 @@ fn assert_suitable_main_function_wrong_arity() {
             field_map: None,
             arity: 1,
             documentation: None,
-            location: Default::default(),
+            location: SrcSpan::default(),
             module: "module".into(),
             external_erlang: None,
             external_javascript: None,
@@ -3004,7 +3037,7 @@ fn assert_suitable_main_function_ok() {
             field_map: None,
             arity: 0,
             documentation: None,
-            location: Default::default(),
+            location: SrcSpan::default(),
             module: "module".into(),
             external_erlang: None,
             external_javascript: None,
@@ -3035,7 +3068,7 @@ fn assert_suitable_main_function_erlang_not_supported() {
             field_map: None,
             arity: 0,
             documentation: None,
-            location: Default::default(),
+            location: SrcSpan::default(),
             module: "module".into(),
             external_erlang: Some(("wibble".into(), "wobble".into())),
             external_javascript: Some(("wobble".into(), "wibble".into())),
@@ -3066,7 +3099,7 @@ fn assert_suitable_main_function_javascript_not_supported() {
             field_map: None,
             arity: 0,
             documentation: None,
-            location: Default::default(),
+            location: SrcSpan::default(),
             module: "module".into(),
             external_erlang: Some(("wibble".into(), "wobble".into())),
             external_javascript: Some(("wobble".into(), "wibble".into())),

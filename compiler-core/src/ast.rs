@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2018 The Gleam contributors
+
 mod constant;
 mod typed;
 mod untyped;
@@ -17,6 +20,7 @@ use crate::bit_array;
 use crate::build::{ExpressionPosition, Located, Target, module_erlang_name};
 use crate::exhaustiveness::CompiledCase;
 use crate::parse::{LiteralFloatValue, SpannedString};
+use crate::reference::LabelSyntax;
 use crate::type_::error::VariableOrigin;
 use crate::type_::expression::{Implementations, Purity};
 use crate::type_::printer::Names;
@@ -579,7 +583,7 @@ impl TypeAst {
                     if let Some(arg) = arguments
                         .iter()
                         .zip(arg_types)
-                        .find_map(|(arg, arg_type)| arg.find_node(byte_index, arg_type.clone()))
+                        .find_map(|(arg, arg_type)| arg.find_node(byte_index, arg_type))
                     {
                         return Some(arg);
                     }
@@ -600,7 +604,7 @@ impl TypeAst {
                         if let Some(arg) = arguments
                             .iter()
                             .zip(arg_types)
-                            .find_map(|(arg, arg_type)| arg.find_node(byte_index, arg_type.clone()))
+                            .find_map(|(arg, arg_type)| arg.find_node(byte_index, arg_type))
                         {
                             return Some(arg);
                         }
@@ -630,7 +634,7 @@ impl TypeAst {
                     if let Some(e) = elements
                         .iter()
                         .zip(elem_types)
-                        .find_map(|(e, e_type)| e.find_node(byte_index, e_type.clone()))
+                        .find_map(|(e, e_type)| e.find_node(byte_index, e_type))
                     {
                         return Some(e);
                     }
@@ -655,7 +659,7 @@ impl TypeAst {
                         buffer.push_str(", ");
                     }
                 }
-                buffer.push(')')
+                buffer.push(')');
             }
             TypeAst::Fn(func) => {
                 buffer.push_str("fn(");
@@ -679,7 +683,7 @@ impl TypeAst {
                             buffer.push_str(name);
                         }
                     }
-                };
+                }
 
                 if !constructor.arguments.is_empty() {
                     buffer.push('(');
@@ -901,7 +905,7 @@ impl TypedFunction {
             .find_map(|arg| arg.find_node(byte_index))
         {
             return Some(found_arg);
-        };
+        }
 
         if let Some(found_statement) = self
             .body
@@ -909,7 +913,7 @@ impl TypedFunction {
             .find(|statement| statement.location().contains(byte_index))
         {
             return Some(Located::Statement(found_statement));
-        };
+        }
 
         // Check if location is within the return annotation.
         if let Some(located) = self
@@ -918,7 +922,7 @@ impl TypedFunction {
             .find_map(|annotation| annotation.find_node(byte_index, self.return_type.clone()))
         {
             return Some(located);
-        };
+        }
 
         // Note that the fn `.location` covers the function head, not
         // the entire statement.
@@ -997,32 +1001,44 @@ impl TypedImport {
             return None;
         }
 
-        if let Some(unqualified) = self
+        if let Some(UnqualifiedImport {
+            location,
+            name_position,
+            name,
+            as_name,
+        }) = self
             .unqualified_values
             .iter()
             .find(|unqualified_value| unqualified_value.location.contains(byte_index))
         {
             return Some(Located::UnqualifiedImport(
                 crate::build::UnqualifiedImport {
-                    name: &unqualified.name,
+                    name,
                     module: &self.module,
-                    is_type: false,
-                    location: &unqualified.location,
+                    location,
+                    name_position: *name_position,
+                    as_name: as_name.as_ref(),
                 },
             ));
         }
 
-        if let Some(unqualified) = self
+        if let Some(UnqualifiedImport {
+            location,
+            name_position,
+            name,
+            as_name,
+        }) = self
             .unqualified_types
             .iter()
             .find(|unqualified_value| unqualified_value.location.contains(byte_index))
         {
             return Some(Located::UnqualifiedImport(
                 crate::build::UnqualifiedImport {
-                    name: &unqualified.name,
+                    name,
                     module: &self.module,
-                    is_type: true,
-                    location: &unqualified.location,
+                    location,
+                    name_position: *name_position,
+                    as_name: as_name.as_ref(),
                 },
             ));
         }
@@ -1128,19 +1144,41 @@ impl<T> CustomType<T> {
 
 impl TypedCustomType {
     pub fn find_node(&self, byte_index: u32) -> Option<Located<'_>> {
+        for (location, name) in self.parameters.iter() {
+            if location.contains(byte_index) {
+                return Some(Located::TypeVariable {
+                    name: name.clone(),
+                    location: *location,
+                });
+            }
+        }
+
         // Check if location is within the type of one of the arguments of a constructor.
         if let Some(constructor) = self
             .constructors
             .iter()
             .find(|constructor| constructor.location.contains(byte_index))
         {
-            if let Some(annotation) = constructor
+            if let Some(argument) = constructor
                 .arguments
                 .iter()
-                .find(|arg| arg.location.contains(byte_index))
-                .and_then(|arg| arg.ast.find_node(byte_index, arg.type_.clone()))
+                .find(|argument| argument.location.contains(byte_index))
             {
-                return Some(annotation);
+                if let Some((label_location, label)) = &argument.label
+                    && label_location.contains(byte_index)
+                {
+                    return Some(Located::RecordLabelDefinition {
+                        location: *label_location,
+                        field_type: argument.type_.clone(),
+                        label: label.clone(),
+                        type_name: self.name.clone(),
+                    });
+                }
+
+                if let Some(annotation) = argument.ast.find_node(byte_index, argument.type_.clone())
+                {
+                    return Some(annotation);
+                }
             }
 
             return Some(Located::VariantConstructorDefinition(constructor));
@@ -1182,6 +1220,15 @@ pub struct TypeAlias<T> {
 
 impl TypedTypeAlias {
     pub fn find_node(&self, byte_index: u32) -> Option<Located<'_>> {
+        for (location, name) in self.parameters.iter() {
+            if location.contains(byte_index) {
+                return Some(Located::TypeVariable {
+                    name: name.clone(),
+                    location: *location,
+                });
+            }
+        }
+
         // Check if location is within the type being aliased.
         if let Some(located) = self.type_ast.find_node(byte_index, self.type_.clone()) {
             return Some(located);
@@ -1275,15 +1322,26 @@ impl<A, B, C> Definition<A, B, C> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnqualifiedImport {
     pub location: SrcSpan,
-    /// The location excluding the potential `as ...` clause, or the `type` keyword
-    pub imported_name_location: SrcSpan,
     pub name: EcoString,
+    /// The position of the original name. For example, in `type Wibble as
+    /// Wobble`, it points to the start of `Wibble`.
+    pub name_position: u32,
     pub as_name: Option<EcoString>,
 }
 
 impl UnqualifiedImport {
     pub fn used_name(&self) -> &EcoString {
         self.as_name.as_ref().unwrap_or(&self.name)
+    }
+
+    /// The location of the original name, excluding the potential `as ...`
+    /// clause or the `type` keyword. For example, in `type Wibble as Wobble`,
+    /// it covers `Wibble`.
+    pub fn name_location(&self) -> SrcSpan {
+        SrcSpan::new(
+            self.name_position,
+            self.name_position + self.name.len() as u32,
+        )
     }
 }
 
@@ -1694,10 +1752,31 @@ impl CallArg<TypedExpr> {
                 }
                 Some(located) => Some(located),
                 None => {
-                    if self.location.contains(byte_index) && self.label.is_some() {
-                        Some(Located::Label(self.location, self.value.type_()))
+                    if !self.location.contains(byte_index) {
+                        return None;
+                    }
+                    let label = self.label.as_ref()?;
+
+                    if let Some(variant) = called_function.record_constructor_variant_name()
+                        && let Some(label_location) = self.label_location()
+                        && label_location.contains(byte_index)
+                    {
+                        let record_type = called_function
+                            .type_()
+                            .return_type()
+                            .expect("record constructors with arguments are functions");
+                        Some(Located::RecordLabelUsage {
+                            location: label_location,
+                            field_type: self.value.type_(),
+                            label: label.clone(),
+                            record_type,
+                            variant: variant.clone(),
+                        })
                     } else {
-                        None
+                        Some(Located::Label {
+                            location: self.location,
+                            field_type: self.value.type_(),
+                        })
                     }
                 }
             },
@@ -1746,14 +1825,39 @@ impl CallArg<TypedExpr> {
 }
 
 impl CallArg<TypedPattern> {
-    pub fn find_node(&self, byte_index: u32) -> Option<Located<'_>> {
+    /// `record_type` is the type of the record this pattern is matching on,
+    /// and `variant` is the name of the variant being matched. They are used
+    /// to resolve the definition of the field if the cursor is on this
+    /// argument's label.
+    pub fn find_node(
+        &self,
+        byte_index: u32,
+        record_type: &Arc<Type>,
+        variant: &EcoString,
+    ) -> Option<Located<'_>> {
         match self.value.find_node(byte_index) {
             Some(located) => Some(located),
             _ => {
-                if self.location.contains(byte_index) && self.label.is_some() {
-                    Some(Located::Label(self.location, self.value.type_()))
+                if !self.location.contains(byte_index) {
+                    return None;
+                }
+                let label = self.label.as_ref()?;
+
+                if let Some(label_location) = self.label_location()
+                    && label_location.contains(byte_index)
+                {
+                    Some(Located::RecordLabelUsage {
+                        location: label_location,
+                        field_type: self.value.type_(),
+                        label: label.clone(),
+                        record_type: record_type.clone(),
+                        variant: variant.clone(),
+                    })
                 } else {
-                    None
+                    Some(Located::Label {
+                        location: self.location,
+                        field_type: self.value.type_(),
+                    })
                 }
             }
         }
@@ -1761,14 +1865,39 @@ impl CallArg<TypedPattern> {
 }
 
 impl CallArg<TypedConstant> {
-    pub fn find_node(&self, byte_index: u32) -> Option<Located<'_>> {
+    /// `record_type` is the type of the record this constant is building, and
+    /// `variant` is the name of the variant being built. They are used to
+    /// resolve the definition of the field if the cursor is on this
+    /// argument's label.
+    pub fn find_node(
+        &self,
+        byte_index: u32,
+        record_type: &Arc<Type>,
+        variant: &EcoString,
+    ) -> Option<Located<'_>> {
         match self.value.find_node(byte_index) {
             Some(located) => Some(located),
             _ => {
-                if self.location.contains(byte_index) && self.label.is_some() {
-                    Some(Located::Label(self.location, self.value.type_()))
+                if !self.location.contains(byte_index) {
+                    return None;
+                }
+                let label = self.label.as_ref()?;
+
+                if let Some(label_location) = self.label_location()
+                    && label_location.contains(byte_index)
+                {
+                    Some(Located::RecordLabelUsage {
+                        location: label_location,
+                        field_type: self.value.type_(),
+                        label: label.clone(),
+                        record_type: record_type.clone(),
+                        variant: variant.clone(),
+                    })
                 } else {
-                    None
+                    Some(Located::Label {
+                        location: self.location,
+                        field_type: self.value.type_(),
+                    })
                 }
             }
         }
@@ -1822,6 +1951,30 @@ where
             None
         }
     }
+
+    /// The location of this argument's label, if it has one. For the label
+    /// shorthand syntax this spans the whole `label:`, otherwise it is just
+    /// the label itself.
+    ///
+    pub fn label_location(&self) -> Option<SrcSpan> {
+        let label = self.label.as_ref()?;
+        if self.uses_label_shorthand() {
+            Some(self.location)
+        } else {
+            Some(SrcSpan {
+                start: self.location.start,
+                end: self.location.start + label.len() as u32,
+            })
+        }
+    }
+
+    pub fn label_syntax(&self) -> LabelSyntax {
+        if self.uses_label_shorthand() {
+            LabelSyntax::Shorthand
+        } else {
+            LabelSyntax::Longhand
+        }
+    }
 }
 
 impl<T> HasLocation for CallArg<T> {
@@ -1855,6 +2008,28 @@ impl<A: HasLocation> RecordUpdateArg<A> {
     #[must_use]
     pub fn uses_label_shorthand(&self) -> bool {
         self.value.location() == self.location
+    }
+
+    /// The location of this argument's label. For the label shorthand syntax
+    /// this spans the whole `label:`, otherwise it is just the label itself.
+    ///
+    pub fn label_location(&self) -> SrcSpan {
+        if self.uses_label_shorthand() {
+            self.location
+        } else {
+            SrcSpan {
+                start: self.location.start,
+                end: self.location.start + self.label.len() as u32,
+            }
+        }
+    }
+
+    pub fn label_syntax(&self) -> LabelSyntax {
+        if self.uses_label_shorthand() {
+            LabelSyntax::Shorthand
+        } else {
+            LabelSyntax::Longhand
+        }
     }
 }
 
@@ -1892,6 +2067,11 @@ impl TypedClause {
                 .unwrap_or_default(),
             end: self.then.location().end,
         }
+    }
+
+    /// Returns an iterator over all the patterns of a case clause.
+    pub fn patterns(&self) -> impl Iterator<Item = &Vec<TypedPattern>> {
+        std::iter::once(&self.pattern).chain(self.alternative_patterns.iter())
     }
 
     pub fn find_node(&self, byte_index: u32) -> Option<Located<'_>> {
@@ -3302,6 +3482,8 @@ impl TypedPattern {
                 spread,
                 arguments,
                 constructor,
+                type_,
+                name,
                 ..
             } => {
                 if let Some((module_alias, module_location)) = module
@@ -3324,7 +3506,7 @@ impl TypedPattern {
                 } else {
                     arguments
                         .iter()
-                        .find_map(|argument| argument.find_node(byte_index))
+                        .find_map(|argument| argument.find_node(byte_index, type_, name))
                 }
             }
 
@@ -3461,8 +3643,8 @@ impl TypedPattern {
                         },
                         location,
                         type_: type_.clone(),
-                    })
-                };
+                    });
+                }
             }
             Pattern::Constructor { arguments, .. } => {
                 for argument in arguments {
@@ -3471,7 +3653,7 @@ impl TypedPattern {
                             name: BoundVariableName::ShorthandLabel { name: name.clone() },
                             location: argument.location,
                             type_: argument.value.type_(),
-                        })
+                        });
                     } else {
                         argument.value.collect_bound_variables(variables);
                     }
@@ -4220,7 +4402,7 @@ impl GroupedDefinitions {
         let mut this = Self::default();
 
         for definition in definitions {
-            this.add(definition)
+            this.add(definition);
         }
 
         this

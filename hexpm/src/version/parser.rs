@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The Gleam contributors
+
 // Based off of https://github.com/steveklabnik/semver-parser/blob/bee9de80aaa9653c5eb46a83658606cb21151e65/src/parser.rs
 
 use std::fmt;
@@ -143,7 +146,7 @@ impl<'input> Parser<'input> {
 
     /// Parse an string identifier.
     ///
-    /// Like, `foo`, or `bar`, or `beta-1`.
+    /// Like, `wibble`, or `wobble`, or `beta-1`.
     pub fn identifier(&mut self) -> Result<Identifier, Error> {
         let identifier = match self.pop()? {
             Token::AlphaNumeric(identifier) => {

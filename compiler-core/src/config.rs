@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 mod stale_package_remover;
 use crate::error::{FileIoAction, FileKind};
 use crate::io::FileSystemReader;
@@ -11,11 +14,13 @@ use ecow::EcoString;
 use globset::{Glob, GlobSetBuilder};
 use hexpm::version::{self, LowestVersion, Version};
 use http::Uri;
+use regex::Regex;
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt::{self};
 use std::marker::PhantomData;
+use std::sync::OnceLock;
 
 #[cfg(test)]
 use crate::manifest::ManifestPackage;
@@ -34,17 +39,9 @@ fn default_javascript_runtime() -> Runtime {
     Runtime::NodeJs
 }
 
-pub type Dependencies = HashMap<EcoString, Requirement>;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpdxLicense {
     pub licence: String,
-}
-
-impl ToString for SpdxLicense {
-    fn to_string(&self) -> String {
-        String::from(&self.licence)
-    }
 }
 
 impl<'de> Deserialize<'de> for SpdxLicense {
@@ -166,16 +163,16 @@ pub struct PackageConfig {
     #[serde(
         default,
         serialize_with = "ordered_map",
-        deserialize_with = "dependencies_map::deserialize"
+        deserialize_with = "map_with_package_name_keys::deserialize"
     )]
-    pub dependencies: Dependencies,
+    pub dependencies: HashMap<EcoString, Requirement>,
     #[serde(
         default,
         alias = "dev-dependencies",
         serialize_with = "ordered_map",
-        deserialize_with = "dependencies_map::deserialize"
+        deserialize_with = "map_with_package_name_keys::deserialize"
     )]
-    pub dev_dependencies: Dependencies,
+    pub dev_dependencies: HashMap<EcoString, Requirement>,
     #[serde(default)]
     pub repository: Option<Repository>,
     #[serde(default)]
@@ -217,7 +214,7 @@ where
 }
 
 impl PackageConfig {
-    pub fn dependencies_for(&self, mode: Mode) -> Result<Dependencies> {
+    pub fn dependencies_for(&self, mode: Mode) -> Result<HashMap<EcoString, Requirement>> {
         match mode {
             Mode::Dev | Mode::Lsp => self.all_direct_dependencies(),
             Mode::Prod => Ok(self.dependencies.clone()),
@@ -226,7 +223,7 @@ impl PackageConfig {
 
     // Return all the dependencies listed in the configuration, that is, all the
     // direct dependencies, both in the `dependencies` and `dev_dependencies`.
-    pub fn all_direct_dependencies(&self) -> Result<Dependencies> {
+    pub fn all_direct_dependencies(&self) -> Result<HashMap<EcoString, Requirement>> {
         let mut deps =
             HashMap::with_capacity(self.dependencies.len() + self.dev_dependencies.len());
         for (name, requirement) in self.dependencies.iter().chain(&self.dev_dependencies) {
@@ -305,7 +302,7 @@ impl PackageConfig {
                 Version::parse(COMPILER_VERSION).expect("Parse compiler semantic version");
 
             // We ignore the pre-release and build metadata when checking compatibility
-            let mut version_without_pre = compiler_version.clone();
+            let mut version_without_pre = compiler_version;
             version_without_pre.pre = vec![];
             version_without_pre.build = None;
             if !range.contains(&version_without_pre) {
@@ -725,19 +722,19 @@ fn locked_version(name: &'static str, version: &'static str) -> (EcoString, Vers
 impl Default for PackageConfig {
     fn default() -> Self {
         Self {
-            name: Default::default(),
+            name: EcoString::new(),
             version: default_version(),
-            gleam_version: Default::default(),
-            description: Default::default(),
-            documentation: Default::default(),
-            dependencies: Default::default(),
-            erlang: Default::default(),
-            javascript: Default::default(),
-            repository: Default::default(),
-            dev_dependencies: Default::default(),
-            licences: Default::default(),
-            links: Default::default(),
-            internal_modules: Default::default(),
+            gleam_version: None,
+            description: EcoString::new(),
+            documentation: Docs::default(),
+            dependencies: HashMap::new(),
+            erlang: ErlangConfig::default(),
+            javascript: JavaScriptConfig::default(),
+            repository: None,
+            dev_dependencies: HashMap::new(),
+            licences: vec![],
+            links: vec![],
+            internal_modules: None,
             target: Target::Erlang,
         }
     }
@@ -1015,8 +1012,35 @@ pub struct Docs {
 #[derive(Deserialize, Serialize, Debug, PartialEq, Eq, Clone)]
 pub struct DocsPage {
     pub title: String,
-    pub path: String,
+    #[serde(default, deserialize_with = "package_scoped_path::deserialize")]
+    pub path: Utf8PathBuf,
+    #[serde(default, deserialize_with = "package_scoped_path::deserialize")]
     pub source: Utf8PathBuf,
+}
+
+pub(crate) mod package_scoped_path {
+    use camino::Utf8PathBuf;
+    use serde::{Deserialize, Deserializer, de::Error as _};
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Utf8PathBuf, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let path = Utf8PathBuf::deserialize(deserializer)?;
+        crate::io::validate_safe_relative_path(&path).map_err(D::Error::custom)?;
+        Ok(path)
+    }
+
+    pub fn optional_deserialize<'de, D>(deserializer: D) -> Result<Option<Utf8PathBuf>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let path = Option::<Utf8PathBuf>::deserialize(deserializer)?;
+        if let Some(path) = &path {
+            crate::io::validate_safe_relative_path(path).map_err(D::Error::custom)?;
+        }
+        Ok(path)
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, PartialEq, Eq, Clone)]
@@ -1169,7 +1193,7 @@ pub(crate) mod package_name {
     }
 }
 
-pub(crate) mod dependencies_map {
+pub mod map_with_package_name_keys {
     use ecow::EcoString;
     use serde::{Deserialize, Deserializer, de};
     use std::collections::HashMap;
@@ -1207,10 +1231,9 @@ pub(crate) mod dependencies_map {
     }
 }
 
+static PACKAGE_NAME_PATTERN: OnceLock<Regex> = OnceLock::new();
+
 fn is_valid_package_name(name: &str) -> bool {
-    use regex::Regex;
-    use std::sync::OnceLock;
-    static PACKAGE_NAME_PATTERN: OnceLock<Regex> = OnceLock::new();
     PACKAGE_NAME_PATTERN
         .get_or_init(|| Regex::new("^[a-z][a-z0-9_]*$").expect("Package name regex"))
         .is_match(name)
@@ -1241,6 +1264,166 @@ name = "1"
             .unwrap_err()
             .to_string(),
     )
+}
+
+#[test]
+fn docs_dot_dot_string_path() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "../secrets.txt", source = "./path/to/my-page.md" }]
+"#;
+
+    insta::assert_snapshot!(
+        insta::internals::AutoName,
+        toml::from_str::<PackageConfig>(input)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
+#[test]
+fn docs_prefix_dot_dot_string_path() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "something/../../secrets.txt", source = "./path/to/my-page.md" }]
+"#;
+
+    insta::assert_snapshot!(
+        insta::internals::AutoName,
+        toml::from_str::<PackageConfig>(input)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn docs_windows_dot_dot_string_path() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "..\\secrets.txt", source = "./path/to/my-page.md" }]
+"#;
+
+    insta::assert_snapshot!(
+        insta::internals::AutoName,
+        toml::from_str::<PackageConfig>(input)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn docs_prefix_windows_dot_dot_string_path() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "something\\..\\..\\secrets.txt", source = "./path/to/my-page.md" }]
+"#;
+
+    insta::assert_snapshot!(
+        insta::internals::AutoName,
+        toml::from_str::<PackageConfig>(input)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
+#[test]
+fn docs_dot_dot_path_buf() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "stuff.html", source = "../secrets.txt" }]
+"#;
+
+    insta::assert_snapshot!(
+        insta::internals::AutoName,
+        toml::from_str::<PackageConfig>(input)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
+#[test]
+fn docs_prefix_dot_dot_path_buf() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "stuff.html", source = "something/../../secrets.txt" }]
+"#;
+
+    insta::assert_snapshot!(
+        insta::internals::AutoName,
+        toml::from_str::<PackageConfig>(input)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn docs_windows_dot_dot_path_buf() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "stuff.html", source = "..\\secrets.txt" }]
+"#;
+
+    assert!(toml::from_str::<PackageConfig>(input).is_err())
+}
+
+#[cfg(windows)]
+#[test]
+fn docs_prefix_windows_dot_dot_path_buf() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "stuff.html", source = "something\\..\\..\\secrets.txt" }]
+"#;
+
+    assert!(toml::from_str::<PackageConfig>(input).is_err())
+}
+
+#[cfg(windows)]
+#[test]
+fn docs_absolute_source_windows() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "stuff.html", source = "C:\\etc\\passwd" }]
+"#;
+
+    assert!(toml::from_str::<PackageConfig>(input).is_err())
+}
+
+#[test]
+fn docs_absolute_source() {
+    let input = r#"
+name = "one_two"
+
+[documentation]
+pages = [{ title = "My Page", path = "stuff.html", source = "/etc/passwd" }]
+"#;
+
+    insta::assert_snapshot!(
+        insta::internals::AutoName,
+        toml::from_str::<PackageConfig>(input)
+            .unwrap_err()
+            .to_string()
+    );
 }
 
 #[test]

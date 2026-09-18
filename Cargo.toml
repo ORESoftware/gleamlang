@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 [workspace]
 resolver = "2"
 members = [
@@ -12,6 +15,10 @@ members = [
   "test-package-compiler",
   "test-project-compiler",
   "hexpm",
+  "pretty-arena",
+  "format",
+  "erlang-term-format",
+  "erlang-generation",
 ]
 
 # common dependencies
@@ -72,3 +79,12 @@ vec1 = "1"
 pubgrub = "0.3"
 # Open the user's web browser
 opener = "0"
+# Recursively traversing directories
+ignore = "0"
+# Parsing of arbitrary width int values
+num-bigint = { version = "0.4.6", features = ["serde"] }
+num-traits = "0.2.19"
+# Unicode grapheme traversal
+unicode-segmentation = "1.13.2"
+# Checksums
+xxhash-rust = { version = "0", features = ["xxh3"] }

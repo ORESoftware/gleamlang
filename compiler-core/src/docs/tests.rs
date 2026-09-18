@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2023 The Gleam contributors
+
 use std::{
     collections::{HashMap, HashSet},
     time::SystemTime,
@@ -17,6 +20,7 @@ use crate::{
     config::{DocsPage, PackageConfig, Repository},
     docs::{DocContext, search_item_for_module, search_item_for_type, search_item_for_value},
     io::{FileSystemWriter, memory::InMemoryFileSystem},
+    parse::extra::ModuleExtra,
     paths::ProjectPaths,
     type_,
     uid::UniqueIdGenerator,
@@ -94,7 +98,7 @@ fn compile_with_markdown_pages(
         .into_iter()
         .map(|(title, _)| DocsPage {
             title: (*title).into(),
-            path: format!("{title}.html"),
+            path: Utf8PathBuf::from(format!("{title}.html")),
             source: format!("{title}.md").into(),
         })
         .collect_vec();
@@ -161,8 +165,8 @@ fn compile_documentation(
         input_path: "/".into(),
         origin: Origin::Src,
         ast: module,
-        extra: Default::default(),
-        dependencies: Default::default(),
+        extra: ModuleExtra::new(),
+        dependencies: vec![],
     };
 
     let source_links = SourceLinker::new(&paths, &config, &build_module);
@@ -196,7 +200,11 @@ fn compile_documentation(
 
     output.push_str("---- SOURCE CODE\n");
     for (_package, name, src) in modules {
-        output.push_str(&format!("-- {name}.gleam\n{src}\n\n"));
+        output.push_str("-- ");
+        output.push_str(name);
+        output.push_str(".gleam\n");
+        output.push_str(src);
+        output.push_str("\n\n");
     }
     output.push_str("-- ");
     output.push_str(module_name);
@@ -1294,8 +1302,8 @@ fn generate_search_data(module_name: &str, module_src: &str) -> EcoString {
         input_path: "/".into(),
         origin: Origin::Src,
         ast: module,
-        extra: Default::default(),
-        dependencies: Default::default(),
+        extra: ModuleExtra::new(),
+        dependencies: vec![],
     };
 
     let source_links = SourceLinker::new(&paths, &config, &build_module);

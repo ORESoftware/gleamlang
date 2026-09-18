@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2019 The Gleam contributors
+
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::ast::{self, SrcSpan};
 use crate::bit_array::UnsupportedOption;
@@ -23,7 +26,7 @@ use hexpm::version::Version;
 use itertools::Itertools;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt::{Debug, Display};
+use std::fmt::Debug;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,6 +48,7 @@ macro_rules! wrap_format {
         wrap(&format!($($tts)*))
     }
 }
+pub(crate) use wrap_format;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct UnknownImportDetails {
@@ -332,6 +336,13 @@ file_names.iter().map(|x| x.as_str()).join(", "))]
         source_2: String,
     },
 
+    #[error("The path {path} does not exist in the git repository {repo} for package {package}")]
+    GitDependencyPathNotFound {
+        package: String,
+        path: String,
+        repo: String,
+    },
+
     #[error("The package was missing required fields for publishing")]
     MissingHexPublishFields {
         description_missing: bool,
@@ -408,7 +419,7 @@ file_names.iter().map(|x| x.as_str()).join(", "))]
     FailedToEncryptLocalHexApiKey { detail: String },
 
     #[error("Failed to decrypt local Hex API key")]
-    FailedToDecryptLocalHexApiKey { detail: String },
+    FailedToDecryptLocalHexApiKey,
 
     #[error("Cannot add a package with the same name as a dependency")]
     CannotAddSelfAsDependency { name: EcoString },
@@ -418,6 +429,12 @@ file_names.iter().map(|x| x.as_str()).join(", "))]
 
     #[error("Incorrect Hex one-time-password")]
     IncorrectHexOneTimePassword,
+
+    #[error("{path} could not be added to the tarball as it is outside the project root")]
+    TarPathOutsideOfProjectRoot { path: Utf8PathBuf },
+
+    #[error("could not create temp file: {error}")]
+    CouldNotCreateTempFile { error: String },
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
@@ -450,12 +467,6 @@ pub struct SmallVersion {
     patch: u8,
 }
 
-impl Display for SmallVersion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&format!("{}.{}.{}", self.major, self.minor, self.patch))
-    }
-}
-
 impl SmallVersion {
     pub fn from_hexpm(version: Version) -> Self {
         Self {
@@ -463,6 +474,10 @@ impl SmallVersion {
             minor: version.minor as u8,
             patch: version.patch as u8,
         }
+    }
+
+    pub fn to_semver_string(&self) -> String {
+        format!("{}.{}.{}", self.major, self.minor, self.patch)
     }
 }
 #[derive(Debug, Clone, Eq, PartialEq, Copy)]
@@ -532,6 +547,7 @@ impl Error {
             | hexpm::ApiError::Forbidden
             | hexpm::ApiError::NotReplacing
             | hexpm::ApiError::LateModification
+            | hexpm::ApiError::LateDeletion
             | hexpm::ApiError::OAuthTimeout
             | hexpm::ApiError::OAuthAccessDenied
             | hexpm::ApiError::ExpiredToken => Self::Hex(error.to_string()),
@@ -678,11 +694,13 @@ impl StandardIoAction {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum FileIoAction {
-    Link,
+    Link(Utf8PathBuf),
     Open,
-    Copy,
+    // Path is `Option` here since there are some cases where we do not have
+    // destination, like when writing ZIP archives
+    Copy(Option<Utf8PathBuf>),
     Read,
     Parse,
     Delete,
@@ -693,14 +711,16 @@ pub enum FileIoAction {
     UpdatePermissions,
     FindParent,
     ReadMetadata,
+    Lock,
 }
 
 impl FileIoAction {
     fn text(&self) -> &'static str {
         match self {
-            FileIoAction::Link => "link",
+            FileIoAction::Link(..) => "link",
             FileIoAction::Open => "open",
-            FileIoAction::Copy => "copy",
+            FileIoAction::Lock => "lock",
+            FileIoAction::Copy(..) => "copy",
             FileIoAction::Read => "read",
             FileIoAction::Parse => "parse",
             FileIoAction::Delete => "delete",
@@ -711,6 +731,47 @@ impl FileIoAction {
             FileIoAction::Canonicalise => "canonicalise",
             FileIoAction::UpdatePermissions => "update permissions of",
             FileIoAction::ReadMetadata => "read metadata of",
+        }
+    }
+
+    fn is_link(&self) -> bool {
+        match self {
+            FileIoAction::Link(..) => true,
+
+            FileIoAction::Open
+            | FileIoAction::Copy(..)
+            | FileIoAction::Read
+            | FileIoAction::Lock
+            | FileIoAction::Parse
+            | FileIoAction::Delete
+            | FileIoAction::Create
+            | FileIoAction::WriteTo
+            | FileIoAction::Canonicalise
+            | FileIoAction::UpdatePermissions
+            | FileIoAction::FindParent
+            | FileIoAction::ReadMetadata => false,
+        }
+    }
+
+    /// Returns a destination path of action, if any
+    fn destination(&self) -> Option<&Utf8PathBuf> {
+        match self {
+            FileIoAction::Link(destination) | FileIoAction::Copy(Some(destination)) => {
+                Some(destination)
+            }
+
+            FileIoAction::Open
+            | FileIoAction::Read
+            | FileIoAction::Lock
+            | FileIoAction::Parse
+            | FileIoAction::Delete
+            | FileIoAction::Create
+            | FileIoAction::WriteTo
+            | FileIoAction::Canonicalise
+            | FileIoAction::UpdatePermissions
+            | FileIoAction::FindParent
+            | FileIoAction::ReadMetadata
+            | FileIoAction::Copy(None) => None,
         }
     }
 }
@@ -992,6 +1053,21 @@ You'll need to re-authenticate to continue using Hex."
                 location: None,
             }],
 
+            Error::TarPathOutsideOfProjectRoot { path } => vec![Diagnostic {
+                title: "Cannot add path to tar archive".into(),
+                text: wrap(&format!(
+                    "The path {path} is outside this Gleam project, \
+so we cannot safely add it to the archive for publishing. If we permitted this \
+then malicious actors could abuse this functionality to trick you into sharing \
+your private information.
+
+Move the file into your Gleam project and try again."
+                )),
+                hint: None,
+                level: Level::Error,
+                location: None,
+            }],
+
             Error::IncorrectHexOneTimePassword => {
                 let text =
                     "That two-factor authentication code was rejected by Hex, please try again.
@@ -1209,29 +1285,29 @@ target, so it cannot be run.",
                 location: None,
             }],
 
-            Error::OutputFilesAlreadyExist { file_names } => vec![Diagnostic {
-                title: format!(
-                    "{} already exist{} in target directory",
-                    if file_names.len() == 1 {
-                        "File"
-                    } else {
-                        "Files"
-                    },
-                    if file_names.len() == 1 { "" } else { "s" }
-                ),
-                text: format!(
-                    "{}
-If you want to overwrite these files, delete them and run the command again.
-",
-                    file_names
-                        .iter()
-                        .map(|name| format!("  - {}", name.as_str()))
-                        .join("\n")
-                ),
-                level: Level::Error,
-                hint: None,
-                location: None,
-            }],
+            Error::OutputFilesAlreadyExist { file_names } => {
+                let (plural, conjugation, text_files, text_pronoun) = if file_names.len() == 1 {
+                    ("", "s", "this file", "it")
+                } else {
+                    ("s", "", "these files", "them")
+                };
+                let file_list = file_names
+                    .iter()
+                    .map(|name| format!("  - {}", name.as_str()))
+                    .join("\n");
+                vec![Diagnostic {
+                    title: format!("File{plural} already exist{conjugation} in target directory"),
+                    text: format!(
+                        "{file_list}
+
+If you want to overwrite {text_files}, delete {text_pronoun} and run the command again.
+"
+                    ),
+                    level: Level::Error,
+                    hint: None,
+                    location: None,
+                }]
+            }
 
             Error::RemovedPackagesNotExist { packages } => vec![Diagnostic {
                 title: "Package not found".into(),
@@ -1310,22 +1386,27 @@ Please remove them and try again.
             Error::CannotPublishWrongVersion {
                 minimum_required_version,
                 wrongfully_allowed_version,
-            } => vec![Diagnostic {
-                title: "Cannot publish package with wrong Gleam version range".into(),
-                text: wrap(&format!(
-                    "Your package uses features that require at least v{minimum_required_version}.
+            } => {
+                let minimum_required_version = minimum_required_version.to_semver_string();
+                let wrongfully_allowed_version = wrongfully_allowed_version.to_semver_string();
+
+                vec![Diagnostic {
+                    title: "Cannot publish package with wrong Gleam version range".into(),
+                    text: wrap(&format!(
+                        "Your package uses features that require at least v{minimum_required_version}.
 But the Gleam version range specified in your `gleam.toml` would allow this \
 code to run on an earlier version like v{wrongfully_allowed_version}, \
 resulting in compilation errors!"
-                )),
-                level: Level::Error,
-                hint: Some(format!(
-                    "Remove the version constraint from your `gleam.toml` or update it to be:
+                    )),
+                    level: Level::Error,
+                    hint: Some(format!(
+                        "Remove the version constraint from your `gleam.toml` or update it to be:
 
     gleam = \">= {minimum_required_version}\""
-                )),
-                location: None,
-            }],
+                    )),
+                    location: None,
+                }]
+            }
 
             Error::CannotPublishLeakedInternalType { unfinished } => vec![Diagnostic {
                 title: "Cannot publish unfinished code".into(),
@@ -1403,7 +1484,7 @@ your app.src file \"{app_ver}\"."
                         }
                         match program.as_str() {
                             "erl" | "erlc" | "escript" => {
-                                text.push_str(&brew_install("Erlang", "erlang"))
+                                text.push_str(&brew_install("Erlang", "erlang"));
                             }
                             "rebar3" => text.push_str(&brew_install("Rebar3", "rebar3")),
                             "deno" => text.push_str(&brew_install("Deno", "deno")),
@@ -1754,6 +1835,14 @@ Erlang modules must have unique names regardless of the subfolders where their
                 }]
             }
 
+            Error::CouldNotCreateTempFile { error } => vec![Diagnostic {
+                title: "File IO failure".into(),
+                text: wrap_format!("Could not create temporary file:\n\n\t{error}"),
+                level: Level::Error,
+                location: None,
+                hint: None,
+            }],
+
             Error::FileIo {
                 kind,
                 action,
@@ -1766,17 +1855,27 @@ Erlang modules must have unique names regardless of the subfolders where their
                     }
                     None => "".into(),
                 };
+                let destination = if let Some(destination) = action.destination() {
+                    format!(
+                        "\n\nTo:
+
+    {destination}"
+                    )
+                } else {
+                    "".into()
+                };
                 let mut text = format!(
                     "An error occurred while trying to {} this {}:
 
-    {}
+    {}{}
 {}",
                     action.text(),
                     kind.text(),
                     path,
+                    destination,
                     err,
                 );
-                if cfg!(target_family = "windows") && action == &FileIoAction::Link {
+                if cfg!(target_family = "windows") && action.is_link() {
                     text.push_str("
 
 Windows does not support symbolic links without developer mode
@@ -1810,17 +1909,19 @@ The error from the encryption library was:
                 }]
             }
 
-            Error::FailedToDecryptLocalHexApiKey { detail } => {
+            Error::FailedToDecryptLocalHexApiKey => {
                 let text = wrap_format!(
                     "Unable to decrypt the local Hex API key with the given password.
-The error from the encryption library was:
-
-    {detail}"
+Did you make a typo? Please try again."
                 );
                 vec![Diagnostic {
                     title: "Failed to decrypt local Hex API key".into(),
                     text,
-                    hint: None,
+                    hint: Some(
+                        "If you have forgotten your local password you can create a new one
+with `gleam hex authenticate`."
+                            .into(),
+                    ),
                     level: Level::Error,
                     location: None,
                 }]
@@ -2179,6 +2280,25 @@ manifest.toml and a version range specified in gleam.toml:
 
                 vec![Diagnostic {
                     title: "Conflicting provided dependencies".into(),
+                    text,
+                    hint: None,
+                    location: None,
+                    level: Level::Error,
+                }]
+            }
+
+            Error::GitDependencyPathNotFound {
+                package,
+                path,
+                repo,
+            } => {
+                let text = format!(
+                    "The path `{path}` does not exist in the git repository `{repo}` \
+for package `{package}`."
+                );
+
+                vec![Diagnostic {
+                    title: "Git dependency path not found".into(),
                     text,
                     hint: None,
                     location: None,
@@ -3319,6 +3439,7 @@ a label or use a record constructor.",
             location,
             name,
             hint,
+            ..
         } => {
             let label_text = match hint {
                 UnknownTypeHint::AlternativeTypes(types) => did_you_mean(name, types),
@@ -3338,7 +3459,7 @@ but no type in scope with that name."
                     text.push_str(hint.as_str());
                 }
                 UnknownTypeHint::AlternativeTypes(_) => {}
-            };
+            }
 
             Diagnostic {
                 title: "Unknown type".into(),
@@ -3407,9 +3528,18 @@ but no type in scope with that name."
                     // If there are some suggestions about public values in imported
                     // modules put a "did you mean" text after the main message
                     if !possible_modules.is_empty() {
-                        text.push_str("\nDid you mean one of these:\n\n");
+                        let message = if possible_modules.len() == 1 {
+                            "\nDid you mean:\n\n"
+                        } else {
+                            "\nDid you mean one of these:\n\n"
+                        };
+                        text.push_str(message);
                         for module_name in possible_modules {
-                            text.push_str(&format!("  - {module_name}.{name}\n"))
+                            text.push_str("  - ");
+                            text.push_str(module_name);
+                            text.push('.');
+                            text.push_str(name);
+                            text.push('\n');
                         }
                     }
 
@@ -4520,19 +4650,18 @@ here takes {expected_string}.\n"
                     text.push_str(
                         "The only argument that was supplied is \
 the `use` callback function.\n",
-                    )
+                    );
                 } else {
-                    text.push_str(&format!(
-                        "You supplied {supplied_arguments_string} \
-and the final one is the `use` callback function.\n"
-                    ));
+                    text.push_str("You supplied ");
+                    text.push_str(&supplied_arguments_string);
+                    text.push_str(" and the final one is the `use` callback function.\n");
                 }
             } else {
                 text.push_str(
                     "All the arguments have already been supplied, \
 so it cannot take the `use` callback function as a final argument.\n",
-                )
-            };
+                );
+            }
 
             text.push_str("\nSee: https://tour.gleam.run/advanced-features/use/");
 
@@ -5122,7 +5251,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<Cow<'_, str>> {
                 let mut new_lines = break_line(line, width);
                 lines.append(&mut new_lines);
             }
-        };
+        }
     }
 
     lines
@@ -5178,12 +5307,14 @@ fn break_line(line: &str, width: usize) -> Vec<Cow<'_, str>> {
 // breaks word into n lines based on width. Returns list of new lines and remainder
 fn break_word(word: &str, width: usize) -> (Vec<Cow<'_, str>>, &str) {
     let mut new_lines: Vec<Cow<'_, str>> = Vec::new();
-    let (first, mut remainder) = word.split_at(width);
+    // Split on a char boundary so a multi-byte UTF-8 char straddling `width`
+    // doesn't cause a panic.
+    let (first, mut remainder) = word.split_at(word.floor_char_boundary(width));
     new_lines.push(Cow::from(first));
 
     // split remainder until it's small enough
     while remainder.len() > width {
-        let (first, second) = remainder.split_at(width);
+        let (first, second) = remainder.split_at(remainder.floor_char_boundary(width));
         new_lines.push(Cow::from(first));
         remainder = second;
     }

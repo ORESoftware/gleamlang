@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2021 The Gleam contributors
+
 #![allow(warnings)]
 
 mod elixir_libraries;
@@ -21,6 +24,8 @@ use crate::ast::{
     TypedConstant, TypedCustomType, TypedDefinitions, TypedExpr, TypedFunction, TypedImport,
     TypedModuleConstant, TypedPattern, TypedRecordConstructor, TypedStatement, TypedTypeAlias,
 };
+use crate::reference;
+use crate::type_::error::Named;
 use crate::type_::{Type, TypedCallArg};
 use crate::{
     ast::{Definition, SrcSpan, TypedModule},
@@ -419,8 +424,61 @@ pub fn module_erlang_name(gleam_name: &EcoString) -> EcoString {
 pub struct UnqualifiedImport<'a> {
     pub name: &'a EcoString,
     pub module: &'a EcoString,
-    pub is_type: bool,
     pub location: &'a SrcSpan,
+    /// The position of the original name. For example, in `type Wibble as
+    /// Wobble`, it points to the start of `Wibble`.
+    pub name_position: u32,
+    pub as_name: Option<&'a EcoString>,
+}
+
+impl<'a> UnqualifiedImport<'a> {
+    /// The location of the original name, excluding the potential `as ...`
+    /// clause or the `type` keyword. For example, in `type Wibble as Wobble`,
+    /// it covers `Wibble`.
+    pub fn name_location(&self) -> SrcSpan {
+        SrcSpan::new(
+            self.name_position,
+            self.name_position + self.name.len() as u32,
+        )
+    }
+
+    /// If the import is aliased, it is the start of the alias. Otherwise, it is
+    /// the start of the imported name.
+    ///
+    /// For example, in `type Wibble as Wobble`, the used name will start at
+    /// `Wobble`. In `type Wibble`, it will start at `Wibble`.
+    pub fn used_name_position(&self) -> u32 {
+        match self.as_name {
+            // For aliases, the location span will cover the whole of `type
+            // Wibble as Wobble`.
+            // So, the used name will start 6 chars (length of `Wobble`) before
+            // the span ends.
+            Some(as_name) => self.location.end - as_name.len() as u32,
+            // For non-aliased imports, use the start of the imported name
+            // location. It covers `Wibble` in `type Wibble as Wobble`.
+            None => self.name_position,
+        }
+    }
+
+    pub fn name_kind(&self) -> Named {
+        let is_upname = match self.name.chars().next() {
+            Some(c) => c.is_uppercase(),
+            None => false,
+        };
+
+        if is_upname {
+            Named::CustomTypeVariant
+        } else {
+            Named::Function
+        }
+    }
+
+    pub fn is_type(&self) -> bool {
+        // If the position is not at the start location then that means
+        // that there is a `type` keyword before it, along with an amount of
+        // whitespace and optional comments
+        self.name_position != self.location.start
+    }
 }
 
 /// The position of a located expression. Used to determine extra context,
@@ -470,8 +528,51 @@ pub enum Located<'a> {
         ast: &'a TypeAst,
         type_: std::sync::Arc<Type>,
     },
+    TypeVariable {
+        name: EcoString,
+        location: SrcSpan,
+    },
     UnqualifiedImport(UnqualifiedImport<'a>),
-    Label(SrcSpan, std::sync::Arc<Type>),
+    /// The label of a labelled argument in a function call.
+    Label {
+        location: SrcSpan,
+        /// The type of the labelled argument's value (used for hover).
+        field_type: std::sync::Arc<Type>,
+    },
+    /// A record field label at its definition in a custom type variant.
+    RecordLabelDefinition {
+        location: SrcSpan,
+        /// The type of the field (used for hover).
+        field_type: std::sync::Arc<Type>,
+        label: EcoString,
+        /// The name of the custom type this field belongs to. The type is
+        /// being defined in the module being analysed, so only its name is
+        /// needed.
+        type_name: EcoString,
+    },
+    /// A record field label used in a record constructor call or pattern, or
+    /// in a record update.
+    RecordLabelUsage {
+        location: SrcSpan,
+        /// The type of the field's value (used for hover).
+        field_type: std::sync::Arc<Type>,
+        label: EcoString,
+        /// The record type the field belongs to.
+        record_type: std::sync::Arc<Type>,
+        /// The name of the variant the field was used with.
+        variant: EcoString,
+    },
+    /// The label of a record field access: `record.label`.
+    RecordAccessLabel {
+        location: SrcSpan,
+        /// The type of the field (used for hover).
+        field_type: std::sync::Arc<Type>,
+        label: EcoString,
+        /// The record type the field belongs to.
+        record_type: std::sync::Arc<Type>,
+        /// The documentation of the field (used for hover).
+        documentation: Option<EcoString>,
+    },
     ModuleName {
         location: SrcSpan,
         module_name: EcoString,
@@ -499,6 +600,40 @@ impl<'a> Located<'a> {
         type_constructor_from_modules(importable_modules, type_).map(|t| DefinitionLocation {
             module: Some(t.module.clone()),
             span: t.origin,
+        })
+    }
+
+    /// Looks up the location at which a record field label was defined, using
+    /// the label definitions gathered during analysis.
+    fn label_definition_location(
+        &self,
+        importable_modules: &'a im::HashMap<EcoString, type_::ModuleInterface>,
+        record_type: &Arc<Type>,
+        label: &EcoString,
+        variant: Option<&EcoString>,
+    ) -> Option<DefinitionLocation> {
+        let (module_name, type_name) = record_type.named_type_name()?;
+        let module = importable_modules.get(&module_name)?;
+        let key = reference::RecordLabel {
+            type_module: module_name.clone(),
+            type_name,
+            label: label.clone(),
+        };
+        let definitions = module.references.label_definitions.get(&key)?;
+        // A label can be defined in multiple variants of the same type. If we
+        // know which variant the label was used with we jump to its
+        // definition in that variant. Otherwise the label comes from a
+        // `record.field` access, which works across all the variants defining
+        // it, so we jump to the first definition.
+        let definition = match variant {
+            Some(variant) => definitions
+                .iter()
+                .find(|definition| &definition.variant == variant)?,
+            None => definitions.first()?,
+        };
+        Some(DefinitionLocation {
+            module: Some(module_name),
+            span: definition.location,
         })
     }
 
@@ -542,27 +677,44 @@ impl<'a> Located<'a> {
                 module: None,
                 span: record.location,
             }),
-            Self::UnqualifiedImport(UnqualifiedImport {
-                module,
-                name,
-                is_type,
-                ..
-            }) => importable_modules.get(*module).and_then(|m| {
-                if *is_type {
-                    m.types.get(*name).map(|t| DefinitionLocation {
-                        module: Some((*module).clone()),
-                        span: t.origin,
-                    })
-                } else {
-                    m.values.get(*name).map(|v| DefinitionLocation {
-                        module: Some((*module).clone()),
-                        span: v.definition_location().span,
-                    })
-                }
-            }),
+            Self::UnqualifiedImport(import @ UnqualifiedImport { module, name, .. }) => {
+                importable_modules.get(*module).and_then(|m| {
+                    if import.is_type() {
+                        m.types.get(*name).map(|t| DefinitionLocation {
+                            module: Some((*module).clone()),
+                            span: t.origin,
+                        })
+                    } else {
+                        m.values.get(*name).map(|v| DefinitionLocation {
+                            module: Some((*module).clone()),
+                            span: v.definition_location().span,
+                        })
+                    }
+                })
+            }
             Self::Arg(_) => None,
             Self::Annotation { type_, .. } => self.type_location(importable_modules, type_.clone()),
-            Self::Label(_, _) => None,
+            Self::Label { .. } => None,
+            Self::RecordLabelUsage {
+                record_type,
+                label,
+                variant,
+                ..
+            } => self.label_definition_location(
+                importable_modules,
+                record_type,
+                label,
+                Some(variant),
+            ),
+            Self::RecordAccessLabel {
+                record_type, label, ..
+            } => self.label_definition_location(importable_modules, record_type, label, None),
+            // Already at the definition; go-to-definition jumps to itself.
+            Self::RecordLabelDefinition { location, .. } => Some(DefinitionLocation {
+                module: None,
+                span: *location,
+            }),
+            Self::TypeVariable { .. } => None,
             Self::ModuleName { module_name, .. } => Some(DefinitionLocation {
                 module: Some(module_name.clone()),
                 span: SrcSpan::new(0, 0),
@@ -579,7 +731,11 @@ impl<'a> Located<'a> {
             Located::Statement(statement) => Some(statement.type_()),
             Located::Expression { expression, .. } => Some(expression.type_()),
             Located::Arg(arg) => Some(arg.type_.clone()),
-            Located::Label(_, type_) | Located::Annotation { type_, .. } => Some(type_.clone()),
+            Located::Label { field_type, .. }
+            | Located::RecordLabelDefinition { field_type, .. }
+            | Located::RecordLabelUsage { field_type, .. }
+            | Located::RecordAccessLabel { field_type, .. } => Some(field_type.clone()),
+            Located::Annotation { type_, .. } => Some(type_.clone()),
             Located::Constant(constant) => Some(constant.type_()),
             Located::ClauseGuard(guard) => Some(guard.type_()),
 
@@ -592,7 +748,8 @@ impl<'a> Located<'a> {
             | Located::VariantConstructorDefinition(_)
             | Located::FunctionBody(_)
             | Located::UnqualifiedImport(_)
-            | Located::ModuleName { .. } => None,
+            | Located::ModuleName { .. }
+            | Located::TypeVariable { .. } => None,
         }
     }
 

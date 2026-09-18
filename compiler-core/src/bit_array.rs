@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 use ecow::EcoString;
 use num_bigint::BigInt;
 
@@ -190,7 +193,7 @@ where
                     categories.unit = Some(option);
                 }
             }
-        };
+        }
     }
 
     // Some options are not allowed in value mode

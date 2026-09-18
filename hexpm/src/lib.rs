@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The Gleam contributors
+
 mod proto;
 
 #[cfg(test)]
@@ -21,7 +24,6 @@ use std::time::{Duration, Instant};
 use std::{
     collections::HashMap,
     convert::{TryFrom, TryInto},
-    fmt::Display,
     io::{BufReader, Read},
 };
 use thiserror::Error;
@@ -108,7 +110,7 @@ impl RequestBuilder {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credentials {
     // Short lived credential from OAuth
     OAuthAccessToken(EcoString),
@@ -368,6 +370,8 @@ pub fn repository_v2_get_package_response(
 
     match parts.status {
         StatusCode::OK => (),
+        StatusCode::TOO_MANY_REQUESTS => return Err(ApiError::RateLimited),
+        StatusCode::UNAUTHORIZED => return Err(unauthorised_response(&parts.headers)),
         StatusCode::FORBIDDEN => return Err(ApiError::NotFound),
         StatusCode::NOT_FOUND => return Err(ApiError::NotFound),
         status => {
@@ -436,6 +440,8 @@ pub fn repository_get_package_tarball_response(
     let (parts, body) = response.into_parts();
     match parts.status {
         StatusCode::OK => (),
+        StatusCode::TOO_MANY_REQUESTS => return Err(ApiError::RateLimited),
+        StatusCode::UNAUTHORIZED => return Err(unauthorised_response(&parts.headers)),
         StatusCode::FORBIDDEN => return Err(ApiError::NotFound),
         StatusCode::NOT_FOUND => return Err(ApiError::NotFound),
         status => {
@@ -592,8 +598,14 @@ pub fn api_revert_release_response(response: http::Response<Vec<u8>>) -> Result<
         StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
         StatusCode::UNAUTHORIZED => Err(unauthorised_response(&parts.headers)),
         StatusCode::FORBIDDEN => Err(ApiError::Forbidden),
+        StatusCode::UNPROCESSABLE_ENTITY if is_late_deletion(&body) => Err(ApiError::LateDeletion),
         status => Err(ApiError::unexpected_response(status, body)),
     }
+}
+
+fn is_late_deletion(body: &[u8]) -> bool {
+    String::from_utf8_lossy(body)
+        .contains("can only delete a release up to one hour after publication")
 }
 
 /// See: https://github.com/hexpm/hex/blob/main/lib/mix/tasks/hex.owner.ex#L47
@@ -603,15 +615,6 @@ pub enum OwnerLevel {
     Maintainer,
     /// Has every package permission including the ability to change who owns the package
     Full,
-}
-
-impl Display for OwnerLevel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            OwnerLevel::Maintainer => write!(f, "maintainer"),
-            OwnerLevel::Full => write!(f, "full"),
-        }
-    }
 }
 
 /// API Docs:
@@ -627,7 +630,7 @@ pub fn api_add_owner_request(
     config: &Config,
 ) -> http::Request<Vec<u8>> {
     let body = json!({
-        "level": level.to_string(),
+        "level": owner_level_to_json_string(level),
         "transfer": false,
     });
     let path = format!("packages/{package_name}/owners/{owner}");
@@ -636,6 +639,15 @@ pub fn api_add_owner_request(
         .write_credentials(credentials)
         .body(body.to_string().into_bytes())
         .expect("add_owner_request request")
+}
+
+/// Turns an `OwnerLevel` into a string that can be used with the json payload
+/// of requests to the Hex API expecting an owner level.
+fn owner_level_to_json_string(level: OwnerLevel) -> &'static str {
+    match level {
+        OwnerLevel::Maintainer => "maintainer",
+        OwnerLevel::Full => "full",
+    }
 }
 
 pub fn api_add_owner_response(response: http::Response<Vec<u8>>) -> Result<(), ApiError> {
@@ -662,7 +674,7 @@ pub fn api_transfer_owner_request(
     config: &Config,
 ) -> http::Request<Vec<u8>> {
     let body = json!({
-        "level": OwnerLevel::Full.to_string(),
+        "level": owner_level_to_json_string(OwnerLevel::Full),
         "transfer": true,
     });
     let path = format!("packages/{package_name}/owners/{owner}");
@@ -724,7 +736,7 @@ pub enum ApiError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("The rate limit for the Hex API has been exceeded for this IP")]
+    #[error("The rate limit for the Hex API has been exceeded")]
     RateLimited,
 
     #[error("Invalid authentication credentials")]
@@ -762,6 +774,9 @@ pub enum ApiError {
 
     #[error("Can only modify a release up to one hour after publication")]
     LateModification,
+
+    #[error("Can only delete a release up to one hour after publication")]
+    LateDeletion,
 
     #[error("The oauth request wasn't approved in time")]
     OAuthTimeout,
@@ -980,10 +995,10 @@ pub struct Dependency {
 
 static USER_AGENT: &str = concat!("Gleam v", env!("CARGO_PKG_VERSION"));
 
-fn validate_package_and_version(package: &str, version: &str) -> Result<(), ApiError> {
-    static PACKAGE_PATTERN: OnceLock<Regex> = OnceLock::new();
-    static VERSION_PATTERN: OnceLock<Regex> = OnceLock::new();
+static PACKAGE_PATTERN: OnceLock<Regex> = OnceLock::new();
+static VERSION_PATTERN: OnceLock<Regex> = OnceLock::new();
 
+fn validate_package_and_version(package: &str, version: &str) -> Result<(), ApiError> {
     let package_pattern = PACKAGE_PATTERN.get_or_init(|| Regex::new(r"^[a-z]\w*$").unwrap());
     let version_pattern =
         VERSION_PATTERN.get_or_init(|| Regex::new(r"^[a-zA-Z-0-9\._-]+$").unwrap());

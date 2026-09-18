@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 use crate::{
     assert_error, assert_internal_module_error, assert_js_module_error, assert_module_error,
     assert_module_syntax_error,
@@ -4199,6 +4202,72 @@ fn private_add(x: Int, y: Int) {
 // Public value from another module should be suggested.
 
 import module
+pub fn main() {
+    add(1, 1)
+}"
+    );
+}
+
+#[test]
+fn unknown_variable_suggest_two_modules() {
+    assert_module_error!(
+        (
+            "wibble",
+            "
+pub fn add(x: Int, y: Int) {
+    x + y
+}"
+        ),
+        (
+            "wobble",
+            "
+pub fn add(x: Int, y: Int) {
+    x + y
+}"
+        ),
+        "
+// When multiple modules export a matching value the suggestion should be
+// pluralised.
+
+import wibble
+import wobble
+pub fn main() {
+    add(1, 1)
+}"
+    );
+}
+
+#[test]
+fn unknown_variable_suggest_three_modules() {
+    assert_module_error!(
+        (
+            "wibble",
+            "
+pub fn add(x: Int, y: Int) {
+    x + y
+}"
+        ),
+        (
+            "wobble",
+            "
+pub fn add(x: Int, y: Int) {
+    x + y
+}"
+        ),
+        (
+            "wabble",
+            "
+pub fn add(x: Int, y: Int) {
+    x + y
+}"
+        ),
+        "
+// When multiple modules export a matching value the suggestion should be
+// pluralised.
+
+import wibble
+import wobble
+import wabble
 pub fn main() {
     add(1, 1)
 }"

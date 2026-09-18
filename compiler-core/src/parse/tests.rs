@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2021 The Gleam contributors
+
 use crate::ast::SrcSpan;
 use crate::parse::error::{
     InvalidUnicodeEscapeError, LexicalError, LexicalErrorType, ParseError, ParseErrorType,
@@ -634,6 +637,33 @@ fn assign_left_hand_side_of_concat_pattern() {
     );
 }
 
+#[test]
+fn discard_infix_and_match_suffix_of_concat_pattern() {
+    assert_error!(
+        r#"case "" {
+    "prefix" <> _ <> "suffix" -> Nil
+}"#
+    );
+}
+
+#[test]
+fn assign_infix_and_match_suffix_of_concat_pattern() {
+    assert_error!(
+        r#"case "" {
+    "prefix" <> infix <> "suffix" -> infix
+}"#
+    );
+}
+
+#[test]
+fn incomplete_suffix_match_in_concat_pattern() {
+    assert_error!(
+        r#"case "" {
+    "prefix" <> wibble <> -> wibble
+}"#
+    );
+}
+
 // https://github.com/gleam-lang/gleam/issues/1890
 #[test]
 fn valueless_list_spread_expression() {
@@ -711,6 +741,17 @@ fn unknown_external_target() {
     assert_module_error!(
         r#"
 @external(erl, "one", "two")
+pub fn one(x: Int) -> Int {
+  todo
+}"#
+    );
+}
+
+#[test]
+fn external_with_no_arguments() {
+    assert_module_error!(
+        r#"
+@external
 pub fn one(x: Int) -> Int {
   todo
 }"#
@@ -2179,6 +2220,21 @@ const wobble = [..wibble]
 }
 
 #[test]
+fn parse_negative_binary_number() {
+    assert_parse_module!("pub fn main() { -0b101 }");
+}
+
+#[test]
+fn parse_negative_octal_number() {
+    assert_parse_module!("pub fn main() { -0o157 }");
+}
+
+#[test]
+fn parse_negative_hexadecimal_number() {
+    assert_parse_module!("pub fn main() { -0x6f }");
+}
+
+#[test]
 fn append_to_const_list() {
     assert_module_error!(
         "
@@ -2440,6 +2496,55 @@ fn parsing_invalid_deprecation_message() {
         r#"
 @deprecated(Upname)
 fn wibble() -> Nil
+"#
+    );
+}
+
+#[test]
+fn error_message_when_using_discard_pattern_for_function_name() {
+    assert_module_error!("fn _wibble() -> Nil");
+}
+
+#[test]
+fn error_message_when_using_discard_pattern_for_constant_name() {
+    assert_module_error!("const _wibble = 1");
+}
+
+#[test]
+fn error_message_when_using_discard_pattern_for_module_name() {
+    assert_module_error!("import _wibble");
+}
+
+#[test]
+fn error_message_when_using_discard_pattern_for_as_pattern() {
+    assert_module_error!(
+        "pub fn main() {
+  case todo {
+    wibble as _wobble -> todo
+  }
+}"
+    );
+}
+
+#[test]
+fn missing_constructor_name_with_multiple_fields() {
+    assert_module_error!(
+        r#"
+pub type Wibble(a) {
+  field: Int,
+  other: a
+}
+"#
+    );
+}
+
+#[test]
+fn lowercase_constructor_name_in_custom_type() {
+    assert_module_error!(
+        r#"
+pub type Wibble {
+  wibble(Int, String)
+}
 "#
     );
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2024 The Gleam contributors
+
 use std::{collections::HashMap, sync::Arc};
 
 use ecow::{EcoString, eco_format};
@@ -237,16 +240,11 @@ impl CursorSurroundings {
         let remaining_label = new_text
             .strip_prefix(self.text_before_cursor.as_str())
             .and_then(|rest| rest.strip_suffix(self.text_after_cursor.as_str()));
-
         match remaining_label {
-            // The entire existing text is already the same as the new text we
-            // might want to add.
-            // In that case there's no need to perform any edit at all!
-            Some("") => None,
-
-            // This is one of the cases (like the one in the example above) were
-            // the label is a more complete version of the text surrounding the
-            // cursor. So we replace the entire range.
+            // The entire existing label is already the same as the text we want
+            // to add or (like in the example above) a more complete version of
+            // the text surrounding the cursor.
+            // So we replace the entire range with the new suggestion.
             Some(_) => Some(CompletionItemTextEdit::TextEdit(TextEdit {
                 range: self.surrounding_text_range,
                 new_text,
@@ -582,7 +580,7 @@ impl<'a, IO> Completer<'a, IO> {
                     .config
                     .dev_dependencies
                     .keys(),
-            )
+            );
         }
 
         let already_imported: std::collections::HashSet<EcoString> =
@@ -639,7 +637,7 @@ impl<'a, IO> Completer<'a, IO> {
                     range: Range { start, end },
                     new_text: name.to_string(),
                 })),
-                ..Default::default()
+                ..CompletionItem::default()
             })
             .collect()
     }
@@ -684,7 +682,7 @@ impl<'a, IO> Completer<'a, IO> {
                     detail: Some("Type".into()),
                     kind: Some(CompletionItemKind::Class),
                     sort_text,
-                    ..Default::default()
+                    ..CompletionItem::default()
                 });
             }
         }
@@ -744,7 +742,7 @@ impl<'a, IO> Completer<'a, IO> {
                             &cursor_surroundings,
                             TypeCompletionContext::UnqualifiedType,
                             CompletionKind::ImportedModule,
-                        ))
+                        ));
                     }
                 }
             }
@@ -846,7 +844,7 @@ impl<'a, IO> Completer<'a, IO> {
         if !cursor_surroundings.surrounding_text.is_empty() {
             for keyword in ["panic", "todo", "echo"] {
                 if keyword.starts_with(cursor_surroundings.surrounding_text.as_str()) {
-                    completions.push(self.keyword_completion(keyword, &cursor_surroundings))
+                    completions.push(self.keyword_completion(keyword, &cursor_surroundings));
                 }
             }
         }
@@ -898,7 +896,7 @@ impl<'a, IO> Completer<'a, IO> {
                 match match_type(&self.expected_type, &type_) {
                     TypeMatch::Incompatible => return,
                     TypeMatch::Matching | TypeMatch::Unknown => (),
-                };
+                }
 
                 let label = label.to_string();
                 let sort_text = Some(sort_text(
@@ -911,7 +909,7 @@ impl<'a, IO> Completer<'a, IO> {
                     detail: Some(PRELUDE_MODULE_NAME.into()),
                     kind: Some(kind),
                     sort_text,
-                    ..Default::default()
+                    ..CompletionItem::default()
                 });
             };
 
@@ -1013,7 +1011,7 @@ impl<'a, IO> Completer<'a, IO> {
                             value,
                             &cursor_surroundings,
                             CompletionKind::ImportedModule,
-                        ))
+                        ));
                     }
                 }
             }
@@ -1112,14 +1110,14 @@ impl<'a, IO> Completer<'a, IO> {
     pub fn completion_field_accessors(&'a self, type_: Arc<Type>) -> Vec<CompletionItem> {
         if let Type::Named {
             publicity,
-            module: type_module,
+            package: type_package,
             ..
         } = type_.as_ref()
             && publicity.is_internal()
-            && *type_module != self.module.name
+            && *type_package != self.module.ast.type_info.package
         {
             // If we're asking for field completions for an internal type that
-            // is not defined in the current module we don't want to show
+            // is not defined in the current package, we don't want to show
             // anything. This makes it a lot harder to inadvertently rely on
             // internal implementation details without noticing.
             return vec![];
@@ -1221,7 +1219,7 @@ impl<'a, IO> Completer<'a, IO> {
                     detail,
                     kind: Some(CompletionItemKind::Field),
                     sort_text,
-                    ..Default::default()
+                    ..CompletionItem::default()
                 }
             })
             .collect()
@@ -1276,7 +1274,7 @@ impl<'a, IO> Completer<'a, IO> {
                 TypeMatch::Matching,
             )),
             text_edit: cursor_surrounding.to_text_edit(label),
-            ..Default::default()
+            ..CompletionItem::default()
         }
     }
 
@@ -1323,7 +1321,7 @@ impl<'a, IO> Completer<'a, IO> {
             documentation,
             sort_text: Some(sort_text(priority, &label, type_match)),
             text_edit: cursor_surrounding.to_text_edit(label),
-            ..Default::default()
+            ..CompletionItem::default()
         }
     }
 
@@ -1336,7 +1334,7 @@ impl<'a, IO> Completer<'a, IO> {
             kind: Some(CompletionItemKind::Field),
             detail: Some(type_),
             sort_text: Some(sort_text(CompletionKind::FieldAccessor, label, type_match)),
-            ..Default::default()
+            ..CompletionItem::default()
         }
     }
 }
@@ -1387,7 +1385,7 @@ fn type_completion(
         detail: Some("Type".into()),
         sort_text: Some(sort_text(priority, &label, TypeMatch::Unknown)),
         text_edit: cursor_surrounding.to_text_edit(completion_text),
-        ..Default::default()
+        ..CompletionItem::default()
     }
 }
 
@@ -1512,7 +1510,7 @@ impl<'a> LocalCompletion<'a> {
                 range: insert_range,
                 new_text: label.clone(),
             })),
-            ..Default::default()
+            ..CompletionItem::default()
         }
     }
 }
@@ -1621,6 +1619,6 @@ impl<'ast> Visit<'ast> for LocalCompletion<'_> {
         pattern: &'ast Pattern<Arc<Type>>,
     ) {
         self.visit_typed_pattern(pattern);
-        self.push_completion(name, pattern.type_().clone());
+        self.push_completion(name, pattern.type_());
     }
 }

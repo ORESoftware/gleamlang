@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2020 The Gleam contributors
+
 use gleam_core::{
     Result, Warning,
     build::{NullTelemetry, Target},
     error::{Error, FileIoAction, FileKind, OS, ShellCommandFailureReason, parse_os},
     io::{
-        BeamCompiler, Command, CommandExecutor, Content, DirEntry, FileSystemReader,
+        BeamCompilerIO, Command, CommandExecutor, Content, DirEntry, FileSystemReader,
         FileSystemWriter, OutputFile, ReadDir, Stdio, WrappedReader, is_native_file_extension,
     },
     manifest::Manifest,
@@ -11,6 +14,7 @@ use gleam_core::{
     warning::WarningEmitterIO,
 };
 use gleam_language_server::{DownloadDependencies, Locker, MakeLocker};
+use regex::Regex;
 use std::{
     collections::HashSet,
     fmt::Debug,
@@ -22,7 +26,7 @@ use std::{
 
 use camino::{ReadDirUtf8, Utf8Path, Utf8PathBuf};
 
-use crate::{dependencies, lsp::LspLocker};
+use crate::{beam_compiler::BeamCompilerInstance, dependencies, lsp::LspLocker};
 
 #[cfg(test)]
 mod tests;
@@ -86,18 +90,29 @@ pub fn get_distro_str() -> String {
 /// A `FileWriter` implementation that writes to the file system.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectIO {
-    beam_compiler: Arc<Mutex<crate::beam_compiler::BeamCompiler>>,
+    beam_compiler: Arc<Mutex<Option<BeamCompilerInstance>>>,
 }
 
 impl ProjectIO {
     pub fn new() -> Self {
         Self {
-            beam_compiler: Default::default(),
+            beam_compiler: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn boxed() -> Box<Self> {
         Box::new(Self::new())
+    }
+
+    pub(crate) fn initialise_beam_compiler(&self) -> Result<(), Error> {
+        let mut guard = self
+            .beam_compiler
+            .lock()
+            .expect("could not lock beam_compiler");
+        if guard.is_none() {
+            *guard = Some(BeamCompilerInstance::new(self)?);
+        }
+        Ok(())
     }
 }
 
@@ -241,7 +256,7 @@ impl CommandExecutor for ProjectIO {
     }
 }
 
-impl BeamCompiler for ProjectIO {
+impl BeamCompilerIO for ProjectIO {
     fn compile_beam(
         &self,
         out: &Utf8Path,
@@ -249,11 +264,20 @@ impl BeamCompiler for ProjectIO {
         modules: &HashSet<Utf8PathBuf>,
         stdio: Stdio,
     ) -> Result<Vec<String>, Error> {
-        self.beam_compiler
+        let mut guard = self
+            .beam_compiler
             .lock()
-            .as_mut()
-            .expect("could not get beam_compiler")
-            .compile(self, out, lib, modules, stdio)
+            .expect("could not lock beam_compiler");
+
+        match &mut *guard {
+            Some(compiler) => compiler.compile(out, lib, modules, stdio),
+            None => {
+                let mut compiler = BeamCompilerInstance::new(self)?;
+                let result = compiler.compile(out, lib, modules, stdio);
+                *guard = Some(compiler);
+                result
+            }
+        }
     }
 }
 
@@ -399,24 +423,23 @@ pub fn write_to_open_file(
     })
 }
 
+static IS_GLEAM_PATH_PATTERN: OnceLock<Regex> = OnceLock::new();
+
 fn is_gleam_path(path: &Utf8Path, dir: impl AsRef<Utf8Path>) -> bool {
-    use regex::Regex;
-
-    static RE: OnceLock<Regex> = OnceLock::new();
-
-    RE.get_or_init(|| {
-        Regex::new(&format!(
-            "^({module}{slash})*{module}\\.gleam$",
-            module = "[a-z][_a-z0-9]*",
-            slash = "(/|\\\\)",
-        ))
-        .expect("is_gleam_path() RE regex")
-    })
-    .is_match(
-        path.strip_prefix(dir.as_ref())
-            .expect("is_gleam_path(): strip_prefix")
-            .as_str(),
-    )
+    IS_GLEAM_PATH_PATTERN
+        .get_or_init(|| {
+            Regex::new(&format!(
+                "^({module}{slash})*{module}\\.gleam$",
+                module = "[a-z][_a-z0-9]*",
+                slash = "(/|\\\\)",
+            ))
+            .expect("is_gleam_path() RE regex")
+        })
+        .is_match(
+            path.strip_prefix(dir.as_ref())
+                .expect("is_gleam_path(): strip_prefix")
+                .as_str(),
+        )
 }
 
 fn is_gleam_build_dir(e: &ignore::DirEntry) -> bool {
@@ -477,7 +500,7 @@ pub fn native_files(dir: &Utf8Path) -> impl Iterator<Item = Utf8PathBuf> + '_ {
 }
 
 /// Walks through all files in the directory, even if ignored.
-pub fn private_files(dir: &Utf8Path) -> impl Iterator<Item = Utf8PathBuf> + '_ {
+pub fn priv_directory_files(dir: &Utf8Path) -> impl Iterator<Item = Utf8PathBuf> + '_ {
     ignore::WalkBuilder::new(dir)
         .follow_links(true)
         .standard_filters(false)
@@ -645,10 +668,9 @@ pub fn copy(path: impl AsRef<Utf8Path>, to: impl AsRef<Utf8Path>) -> Result<(), 
     let to = to.as_ref();
     tracing::debug!(from=?path, to=?to, "copying_file");
 
-    // TODO: include the destination in the error message
     std::fs::copy(path, to)
         .map_err(|err| Error::FileIo {
-            action: FileIoAction::Copy,
+            action: FileIoAction::Copy(Some(to.to_path_buf())),
             kind: FileKind::File,
             path: Utf8PathBuf::from(path),
             err: Some(err.to_string()),
@@ -661,7 +683,6 @@ pub fn copy_dir(path: impl AsRef<Utf8Path>, to: impl AsRef<Utf8Path>) -> Result<
     let to = to.as_ref();
     tracing::debug!(from=?path, to=?to, "copying_directory");
 
-    // TODO: include the destination in the error message
     fs_extra::dir::copy(
         path,
         to,
@@ -670,7 +691,7 @@ pub fn copy_dir(path: impl AsRef<Utf8Path>, to: impl AsRef<Utf8Path>) -> Result<
             .content_only(true),
     )
     .map_err(|err| Error::FileIo {
-        action: FileIoAction::Copy,
+        action: FileIoAction::Copy(Some(to.to_path_buf())),
         kind: FileKind::Directory,
         path: Utf8PathBuf::from(path),
         err: Some(err.to_string()),
@@ -685,14 +706,14 @@ pub fn symlink_dir(src: impl AsRef<Utf8Path>, dest: impl AsRef<Utf8Path>) -> Res
     let src = canonicalise(src)?;
 
     #[cfg(target_family = "windows")]
-    let result = std::os::windows::fs::symlink_dir(src, dest);
+    let result = std::os::windows::fs::symlink_dir(&src, dest);
     #[cfg(not(target_family = "windows"))]
-    let result = std::os::unix::fs::symlink(src, dest);
+    let result = std::os::unix::fs::symlink(&src, dest);
 
     result.map_err(|err| Error::FileIo {
-        action: FileIoAction::Link,
+        action: FileIoAction::Link(dest.to_path_buf()),
         kind: FileKind::File,
-        path: Utf8PathBuf::from(dest),
+        path: src,
         err: Some(err.to_string()),
     })?;
     Ok(())
@@ -704,12 +725,73 @@ pub fn hardlink(from: impl AsRef<Utf8Path>, to: impl AsRef<Utf8Path>) -> Result<
     tracing::debug!(from=?from, to=?to, "hardlinking");
     std::fs::hard_link(from, to)
         .map_err(|err| Error::FileIo {
-            action: FileIoAction::Link,
+            action: FileIoAction::Link(to.to_path_buf()),
             kind: FileKind::File,
             path: Utf8PathBuf::from(from),
             err: Some(err.to_string()),
         })
         .map(|_| ())
+}
+
+/// Recursively hardlinks all files from one directory into another.
+pub fn hardlink_dir(
+    from: impl AsRef<Utf8Path> + Debug,
+    to: impl AsRef<Utf8Path> + Debug,
+) -> Result<(), Error> {
+    tracing::debug!(from=?from, to=?to, "hardlinking_directory");
+    hardlink_dir_recursive(from.as_ref(), from.as_ref(), to.as_ref())
+}
+
+fn hardlink_dir_recursive(
+    base: &Utf8Path,
+    current: &Utf8Path,
+    dest_base: &Utf8Path,
+) -> Result<(), Error> {
+    let entries = std::fs::read_dir(current).map_err(|err| Error::FileIo {
+        action: FileIoAction::Read,
+        kind: FileKind::Directory,
+        path: current.to_path_buf(),
+        err: Some(err.to_string()),
+    })?;
+
+    for entry in entries {
+        let entry = entry.map_err(|err| Error::FileIo {
+            action: FileIoAction::Read,
+            kind: FileKind::Directory,
+            path: current.to_path_buf(),
+            err: Some(err.to_string()),
+        })?;
+
+        let source_path =
+            Utf8PathBuf::from_path_buf(entry.path()).expect("Non-UTF8 path in hardlink_dir");
+
+        let relative = source_path
+            .strip_prefix(base)
+            .expect("Source path should be under base");
+        let dest_path = dest_base.join(relative);
+
+        let file_type = entry.file_type().map_err(|err| Error::FileIo {
+            action: FileIoAction::Read,
+            kind: FileKind::File,
+            path: source_path.clone(),
+            err: Some(err.to_string()),
+        })?;
+
+        // Skip symlinks to prevent path traversal outside the source tree
+        if file_type.is_symlink() {
+            tracing::trace!(path=?source_path, "skipping_symlink_in_hardlink_dir");
+            continue;
+        }
+
+        if file_type.is_dir() {
+            mkdir(&dest_path)?;
+            hardlink_dir_recursive(base, &source_path, dest_base)?;
+        } else {
+            hardlink(&source_path, &dest_path)?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Check if the given path is inside a git work tree.
@@ -749,6 +831,11 @@ fn is_inside_git_work_tree(path: &Utf8Path) -> Result<bool, Error> {
 pub(crate) fn is_git_work_tree_root(path: &Utf8Path) -> bool {
     tracing::debug!(path=?path, "checking_for_git_repo_root");
     exists(path.join(".git")).unwrap_or(false)
+}
+
+pub(crate) fn is_bare_git_repo_root(path: &Utf8Path) -> bool {
+    tracing::debug!(path=?path, "checking_for_bare_git_repo_root");
+    exists(path.join("HEAD")).unwrap_or(false) && exists(path.join("objects")).unwrap_or(false)
 }
 
 /// Run `git init` in the given path.
@@ -813,9 +900,9 @@ pub fn get_git_repository_root(mut path: Utf8PathBuf) -> Option<Utf8PathBuf> {
             return Some(path);
         }
 
-        path = match path.parent() {
-            Some(path) => path.into(),
-            None => return None,
+        path = {
+            let path = path.parent()?;
+            path.into()
         }
     }
 }
@@ -859,7 +946,7 @@ impl<W: Write + io::Seek> ZipArchive<W> {
         })?;
         let _: u64 = io::copy(&mut file, &mut self.zip).map_err(|e| Error::FileIo {
             kind: FileKind::File,
-            action: FileIoAction::Copy,
+            action: FileIoAction::Copy(None),
             path: disc_path.to_path_buf(),
             err: Some(e.to_string()),
         })?;

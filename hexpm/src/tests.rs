@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The Gleam contributors
+
 use std::{convert::TryFrom, io::Cursor};
 
 use super::*;
@@ -73,6 +76,13 @@ fn revert_release_response_success() {
     let response = make_response(204, vec![]);
     let result = crate::api_revert_release_response(response).unwrap();
     assert_eq!(result, ());
+}
+
+#[test]
+fn revert_release_response_too_old_error() {
+    let response = make_response(422, r#"{"message":"Validation error(s)","status":422,"errors":{"inserted_at":"can only delete a release up to one hour after publication"}}"#.as_bytes().to_vec());
+    let result = crate::api_revert_release_response(response);
+    assert!(matches!(result, Err(ApiError::LateDeletion)));
 }
 
 #[test]
@@ -582,6 +592,18 @@ fn get_package_response_not_found() {
 }
 
 #[test]
+fn get_package_response_unauthorized() {
+    let response = make_response(401, vec![]);
+    let error = crate::repository_v2_get_package_response(
+        response,
+        std::include_bytes!("../test/public_key"),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.to_string(), "Invalid authentication credentials");
+}
+
+#[test]
 fn get_package_from_bytes_ok() {
     let response_body = std::include_bytes!("../test/package_exfmt");
     let mut uncompressed = Vec::new();
@@ -736,6 +758,19 @@ fn get_repository_tarball_response_not_found() {
     let err = crate::repository_get_package_tarball_response(response, &checksum).unwrap_err();
 
     assert_eq!(err.to_string(), "Resource was not found");
+}
+
+#[test]
+fn get_repository_tarball_response_rate_limited() {
+    let checksum = vec![1, 2, 3, 4, 5];
+
+    let response = make_response(429, vec![]);
+    let err = crate::repository_get_package_tarball_response(response, &checksum).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "The rate limit for the Hex API has been exceeded"
+    );
 }
 
 #[test]
